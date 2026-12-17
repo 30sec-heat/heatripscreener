@@ -354,6 +354,7 @@ async function handleRequest(req: http.IncomingMessage, res: http.ServerResponse
     });
     res.end(JSON.stringify({
         positions,
+        untimed,
         book: getHyperdashBook(symbol),
         netHistory: getHyperdashNetHistory(symbol),
         liqs: getHyperdashLiqs(symbol),
