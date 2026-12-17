@@ -1103,7 +1103,7 @@ function buildUI() {
     '<span class="dt-sep" aria-hidden="true"></span>' +
     btn('data-act="magnet" aria-pressed="false"', 'Magnet: snap points to candle open, high, low, close', ICON_MAGNET) +
     btn('data-act="undo"', 'Undo (Ctrl+Z)', ICON_UNDO) +
-    btn('data-act="clear"', 'Remove all drawings on this chart', ICON_TRASH) +
+    btn('data-act="clear"', 'Remove all drawings on this chart (Ctrl+X)', ICON_TRASH) +
     btn('data-act="share"', 'Copy drawings to another device', ICON_SHARE);
 
   $tools.addEventListener('click', (e) => {
@@ -1192,6 +1192,10 @@ function buildUI() {
       escape();
     } else if ((e.key === 'Delete' || e.key === 'Backspace') && sel) {
       if (deleteSelected()) e.preventDefault();
+    } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'x') {
+      // Ctrl+X: remove every drawing on this chart (the toast offers Undo).
+      e.preventDefault();
+      clearAll();
     } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'z') {
       if (undo()) e.preventDefault();
     }
