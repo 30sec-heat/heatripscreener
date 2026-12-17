@@ -1114,8 +1114,14 @@ cv.addEventListener(
   { passive: false }
 );
 
+/** Two right-clicks in a row on the chart leave drawing: tool off, half-made drawing dropped, nothing selected. */
+let lastRightClick = { t: 0, x: 0, y: 0 };
 cv.addEventListener('contextmenu', (e) => {
   e.preventDefault();
+  const now = performance.now();
+  const twice = now - lastRightClick.t < 450 && Math.hypot(e.clientX - lastRightClick.x, e.clientY - lastRightClick.y) < 12;
+  lastRightClick = twice ? { t: 0, x: 0, y: 0 } : { t: now, x: e.clientX, y: e.clientY };
+  if (twice) drawings.stopAll();
 });
 
 /** Tip for one marker, or the list of markers merged into one disc. */

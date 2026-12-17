@@ -803,6 +803,19 @@ function pointerUp() {
   }
 }
 
+/** Leave drawing altogether: drop a half-made drawing, back to the cursor, nothing selected. */
+function stopAll() {
+  if (drag?.moved) items = JSON.parse(drag.before);
+  drag = null;
+  const was = tool !== 'cursor' || create || sel;
+  tool = 'cursor';
+  create = null;
+  sel = null;
+  updateUI();
+  host.redraw();
+  return !!was;
+}
+
 /** A second finger landed (pinch): drop the half-made gesture without committing it. */
 function cancelGesture() {
   if (create) {
@@ -1208,6 +1221,7 @@ export function initDrawings(h) {
     pointerMove,
     pointerUp,
     cancelGesture,
+    stopAll,
     tap,
     dblclick,
     cursor,
