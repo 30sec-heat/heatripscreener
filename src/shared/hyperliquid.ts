@@ -1,4 +1,7 @@
 import WebSocket from 'ws';
+import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
 
 /**
  * Hyperliquid market list, live prices and candles.
@@ -11,7 +14,16 @@ const UNIVERSE_TTL_MS = 10 * 60_000;
 const MIN = 60_000;
 const INTERVAL: Record<number, string> = { 1: '1m', 5: '5m', 15: '15m', 60: '1h', 240: '4h' };
 
-export interface HlMarket { coin: string; dex: string; price: number; prevDay: number; volume: number; }
+export interface HlMarket {
+  coin: string;
+  dex: string;
+  price: number;
+  prevDay: number;
+  volume: number;
+  /** Hourly funding rate as a fraction, and open interest in USD. */
+  funding: number;
+  oiUsd: number;
+}
 
 async function info<T>(body: unknown): Promise<T> {
   const r = await fetch(INFO, {
@@ -24,7 +36,7 @@ async function info<T>(body: unknown): Promise<T> {
   return (await r.json()) as T;
 }
 
-type Ctx = { markPx?: string; prevDayPx?: string; dayNtlVlm?: string };
+type Ctx = { markPx?: string; prevDayPx?: string; dayNtlVlm?: string; funding?: string; openInterest?: string };
 const live = new Map<string, HlMarket>();
 /** Coin names per dex in Hyperliquid's own order, which is how the live feed lists its prices. */
 let namesByDex = new Map<string, string[]>();
@@ -39,7 +51,15 @@ function applyCtxs(dex: string, names: string[], ctxs: Ctx[]) {
   ctxs.forEach((c, i) => {
     const price = Number(c.markPx);
     if (price > 0)
-      live.set(names[i], { coin: names[i], dex, price, prevDay: Number(c.prevDayPx), volume: Number(c.dayNtlVlm) || 0 });
+      live.set(names[i], {
+        coin: names[i],
+        dex,
+        price,
+        prevDay: Number(c.prevDayPx),
+        volume: Number(c.dayNtlVlm) || 0,
+        funding: Number(c.funding) || 0,
+        oiUsd: (Number(c.openInterest) || 0) * price,
+      });
   });
 }
 
@@ -64,6 +84,72 @@ export async function getHlMarkets(): Promise<HlMarket[]> {
     universeAt = Date.now();
   }
   return listed.map((c) => live.get(c)).filter((m): m is HlMarket => !!m);
+}
+
+/**
+ * Open interest sampled every few minutes, so the screener can show its change over 1h and 24h.
+ * Kept on disk (DATA_DIR) so a deploy does not empty it.
+ */
+const OI_SAMPLE_MS = 5 * MIN;
+const OI_KEEP_MS = 25 * 60 * MIN;
+const OI_FILE = path.join(process.env.DATA_DIR || path.join(path.dirname(fileURLToPath(import.meta.url)), '../../data'), 'oi-history.json');
+const oiHist = new Map<string, [number, number][]>();
+
+function sampleOi() {
+  const now = Date.now();
+  for (const m of live.values()) {
+    if (!(m.oiUsd > 0)) continue;
+    let rows = oiHist.get(m.coin);
+    if (!rows) oiHist.set(m.coin, (rows = []));
+    rows.push([now, Math.round(m.oiUsd)]);
+    while (rows.length && rows[0][0] < now - OI_KEEP_MS) rows.shift();
+  }
+  fs.promises
+    .mkdir(path.dirname(OI_FILE), { recursive: true })
+    .then(() => fs.promises.writeFile(OI_FILE, JSON.stringify(Object.fromEntries(oiHist))))
+    .catch(() => {
+      /* read-only disk */
+    });
+}
+
+function loadOiHistory() {
+  try {
+    const d = JSON.parse(fs.readFileSync(OI_FILE, 'utf8')) as Record<string, [number, number][]>;
+    const from = Date.now() - OI_KEEP_MS;
+    for (const [coin, rows] of Object.entries(d))
+      if (Array.isArray(rows)) oiHist.set(coin, rows.filter((r) => r[0] >= from));
+  } catch {
+    /* first run */
+  }
+}
+
+/** Percent change of open interest over `ms`, or null until there is a sample about that old. */
+function oiChange(coin: string, ms: number, nowUsd: number): number | null {
+  const rows = oiHist.get(coin);
+  if (!rows?.length || !(nowUsd > 0)) return null;
+  const at = Date.now() - ms;
+  let best: [number, number] | null = null;
+  for (const r of rows) {
+    if (r[0] > at) break;
+    best = r;
+  }
+  best ??= rows[0];
+  // The oldest sample only stands in when it is nearly old enough.
+  if (Math.abs(best[0] - at) > Math.max(10 * MIN, ms * 0.15) || !(best[1] > 0)) return null;
+  return (nowUsd / best[1] - 1) * 100;
+}
+
+/** Screener figures of one Hyperliquid coin: funding (% per hour), OI (USD) and its change (%). */
+export function getHlStats(coin: string) {
+  const m = live.get(coin);
+  if (!m) return null;
+  const r2 = (v: number | null) => (v == null ? null : Math.round(v * 100) / 100);
+  return {
+    fr: Math.round(m.funding * 1e6) / 1e4,
+    oiUsd: Math.round(m.oiUsd),
+    oi1h: r2(oiChange(coin, 60 * MIN, m.oiUsd)),
+    oi24h: r2(oiChange(coin, 24 * 60 * MIN, m.oiUsd)),
+  };
 }
 
 let pricesWantedAt = 0;
@@ -214,6 +300,8 @@ export function startHyperliquidWs() {
     sock.on('error', () => sock.terminate());
   }
   connect();
+  loadOiHistory();
+  setInterval(sampleOi, OI_SAMPLE_MS).unref();
   void pollMids();
   console.log('[hyperliquid] live prices and candles');
 }

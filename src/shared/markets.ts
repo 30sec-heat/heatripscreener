@@ -1,5 +1,5 @@
 import { fetchPerpUsdtTickerRows, type SlimTicker } from './binance-markets.js';
-import { getHlLive, getHlMarkets, type HlMarket } from './hyperliquid.js';
+import { getHlLive, getHlMarkets, getHlStats, type HlMarket } from './hyperliquid.js';
 
 /**
  * The site lists what trades as a perp on Hyperliquid:
@@ -14,6 +14,8 @@ export interface Market extends SlimTicker {
   oi?: string;
   /** A crypto coin shares this name, so open interest from other venues would be the wrong asset. */
   hlOiOnly?: boolean;
+  /** The Hyperliquid coin behind this market, for funding and open interest in the screener. */
+  hc?: string;
 }
 
 /** When several dexes list the same stock, show the first of these only. Unknown dexes come last. */
@@ -48,10 +50,10 @@ export async function fetchMarketRows(): Promise<Market[] | null> {
     const hit = tries.find(([s, k]) => near(Number(bySym.get(s)?.lastPrice), m.price * k, 0.1) && !bySym.get(s)!.tradfi);
     if (hit) {
       const { tradfi: _, ...row } = bySym.get(hit[0])!;
-      out.set(hit[0], row);
+      out.set(hit[0], { ...row, hc: m.coin });
     } else {
       const symbol = `${m.coin}USDT`;
-      out.set(symbol, { symbol, ...stats(m), hl: m.coin });
+      out.set(symbol, { symbol, ...stats(m), hl: m.coin, hc: m.coin });
     }
   }
 
@@ -61,7 +63,7 @@ export async function fetchMarketRows(): Promise<Market[] | null> {
     if (seen.has(name)) continue;
     seen.add(name);
     const twin = bySym.get(`${name}USDT`);
-    const row: Market = { symbol: m.coin, ...stats(m), hl: m.coin };
+    const row: Market = { symbol: m.coin, ...stats(m), hl: m.coin, hc: m.coin };
     if (twin && !twin.tradfi) row.hlOiOnly = true;
     else if (twin && near(Number(twin.lastPrice), m.price, 0.05)) row.oi = twin.symbol;
     out.set(m.coin, row);
@@ -83,6 +85,7 @@ export const getMarket = (symbol: string) => index.get(symbol);
 export function withHlPrices(list: Market[]): Market[] {
   return list.map((r) => {
     const m = r.hl && getHlLive(r.hl);
-    return m ? { ...r, ...stats(m) } : r;
+    const extra = r.hc ? getHlStats(r.hc) : null;
+    return m || extra ? { ...r, ...(m ? stats(m) : null), ...extra } : r;
   });
 }

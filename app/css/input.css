@@ -1863,6 +1863,158 @@ html:not([data-theme='light']) #dsel .ds-dot:hover {
   font-weight: 800;
 }
 
+/* ---------- Market list header: sortable, with a pickable extra column ---------- */
+.ti-head button,
+.ti-head select {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.ti-head button {
+  padding: 0;
+}
+
+.ti-head button:hover,
+.ti-head select:hover {
+  color: var(--text);
+}
+
+.ti-head .ti-h-sym {
+  text-align: left;
+}
+
+.ti-head [data-dir='down']::after {
+  content: ' ▾';
+}
+
+.ti-head [data-dir='up']::after {
+  content: ' ▴';
+}
+
+.ti-head .ti-abs {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 2px;
+}
+
+#x-col {
+  max-width: 4.6rem;
+  padding: 0;
+  text-align: right;
+  appearance: none;
+  -webkit-appearance: none;
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+}
+
+#x-col option {
+  background: var(--bg-elev);
+  color: var(--text);
+}
+
+/* Sorted by the extra column where it does not fit beside the price: it takes the price's place. */
+@media (max-width: 1279px) {
+  .ti-head .ti-abs {
+    width: 5.2rem;
+    min-width: 5.2rem;
+  }
+
+  .sort-x .ti-row .ti-abs {
+    display: block;
+    flex: none;
+    width: 5.2rem;
+    min-width: 5.2rem;
+    align-self: center;
+    text-align: right;
+    font-size: 0.82rem;
+  }
+
+  .sort-x .ti-row .ti-price,
+  .ti-head .ti-price {
+    display: none;
+  }
+}
+
+@media (max-width: 767px) {
+  .ti-head {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-height: 34px;
+    padding: 0 0.8rem;
+    border-bottom: 1px solid var(--border);
+    color: var(--muted);
+    font-size: 0.85rem;
+  }
+
+  .ti-head .ti-h-sym {
+    flex: 1;
+  }
+
+  .ti-head .ti-ch {
+    min-width: 5.2rem;
+    text-align: right;
+  }
+
+  #x-col {
+    max-width: none;
+    font-size: 16px; /* below 16px iOS zooms the page on focus */
+  }
+
+  .sort-x .ti-row .ti-abs {
+    font-size: 0.85rem;
+  }
+}
+
+/* ---------- Compare box, cohort alert settings ---------- */
+.cmp-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-top: 1px solid var(--border);
+  font-size: 0.85rem;
+}
+
+.cmp-row input {
+  flex: 1;
+  min-width: 0;
+  width: 6rem;
+  padding: 4px 8px;
+  border: 1px solid var(--border-light);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-transform: uppercase;
+}
+
+.cohort-alerts {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.cohort-alerts select {
+  border: 1px solid var(--border-light);
+  border-radius: 4px;
+  background: var(--bg-elev);
+  color: var(--text);
+  font: inherit;
+}
+
+@media (max-width: 767px) {
+  .cmp-row input,
+  .cohort-alerts select {
+    min-height: 40px;
+    font-size: 16px;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   #toast {
     transition: none;

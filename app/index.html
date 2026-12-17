@@ -62,17 +62,20 @@
         <label class="layer-opt" title="Reversion screener: $ vol &gt; p95 + RSI extremes"><input type="checkbox" data-ind="rev"> Rev screener</label>
         <label class="layer-opt" title="Vol range % p99 crossover + RSI"><input type="checkbox" data-ind="vrng"> R% vol sniper</label>
         <label class="layer-opt" title="Volume bars blended in the price pane (under candles)"><input type="checkbox" data-ind="volume"> Volume (main)</label>
-        <label class="layer-opt" title="Exponential moving averages: 20, 50 and 200 bars"><input type="checkbox" data-ind="ema"> EMA 20 / 50 / 200</label>
-        <label class="layer-opt" title="Volume-weighted average price, restarted each day (UTC)"><input type="checkbox" data-ind="vwap"> VWAP (daily)</label>
-        <label class="layer-opt" title="Relative strength index, 14 bars"><input type="checkbox" data-ind="rsi"> RSI 14</label>
-        <label class="layer-opt" title="Volume traded at each price over the bars on screen; the busiest price is highlighted"><input type="checkbox" data-ind="vprofile"> Volume profile</label>
         <label class="layer-opt" title="Per-venue lines for OI / net L−S"><input type="checkbox" data-ind="split"> Split by venue</label>
         <label class="layer-opt"><input type="checkbox" data-ind="headlines"> Headlines</label>
         <label class="layer-opt"><input type="checkbox" data-ind="mirrorly" checked> Mirrorly</label>
         <label class="layer-opt" title="Hyperdash 'Very profitable' wallets (+$100K to +$1M all-time PnL): positions of $100K or more"><input type="checkbox" data-ind="hdprofit" checked> HD winners</label>
         <label class="layer-opt" title="Hyperdash 'Very unprofitable' wallets (-$100K to -$1M all-time PnL): positions of $100K or more"><input type="checkbox" data-ind="hdloss" checked> HD losers</label>
         <label class="layer-opt" title="Net long minus short exposure of each Hyperdash cohort on this market (positions of $100K or more, last 7 days)"><input type="checkbox" data-ind="hdnet" checked> HD cohort net</label>
+        <label class="layer-opt" title="Where the open Hyperdash cohort positions of this market get liquidated: bars at the price axis, gold for winners, violet for losers"><input type="checkbox" data-ind="hdliq" checked> HD liquidations</label>
         <label class="layer-opt"><input type="checkbox" data-ind="obwalls"> OB walls</label>
+        <div class="cmp-row" title="Draw another market over this one. Both are measured in % from the left edge of the screen.">
+          <label for="cmp-in">Compare</label>
+          <input id="cmp-in" list="cmp-list" type="text" placeholder="e.g. BTC" autocomplete="off" autocapitalize="characters" spellcheck="false" enterkeyhint="done">
+          <datalist id="cmp-list"></datalist>
+          <button type="button" id="cmp-clear" class="dlg-x" aria-label="Stop comparing" hidden>×</button>
+        </div>
       </div>
     </details>
     <div class="toolbar-more">
@@ -135,7 +138,21 @@
         <button type="button" class="seg-btn" data-tsort="hd" title="Where Hyperdash winners and losers disagree most (positions of $100K+). ▲ winners long, losers short. ▼ the reverse.">W/L</button>
       </div>
     </div>
-    <div class="ti-head" aria-hidden="true"><span class="ti-h-sym">Symbol</span><span class="ti-price">Last</span><span class="ti-abs">Chg</span><span class="ti-ch">Chg%</span></div>
+    <div class="ti-head" id="ti-head">
+      <button type="button" class="ti-h-sym" data-hsort="alpha" title="Sort by name. Click again to reverse.">Symbol</button>
+      <span class="ti-price">Last</span>
+      <span class="ti-abs">
+        <select id="x-col" aria-label="Extra column">
+          <option value="abs">Chg</option>
+          <option value="fr">Fund/h</option>
+          <option value="oi1h">OI 1h</option>
+          <option value="oi24h">OI 24h</option>
+          <option value="oiUsd">OI</option>
+        </select>
+        <button type="button" data-hsort="x" title="Sort by this column. Click again to reverse." aria-label="Sort by this column">⇅</button>
+      </span>
+      <button type="button" class="ti-ch" data-hsort="chg" title="Sort by 24h change. Click again to reverse.">Chg%</button>
+    </div>
     <button type="button" id="keep-order" hidden>Save this order as mine</button>
     <div id="tl" class="min-h-0 flex-1 overflow-y-auto"></div>
   </aside>
@@ -166,6 +183,17 @@
     <p id="alert-err" class="dlg-err" role="alert"></p>
   </form>
   <ul id="alerts-list"></ul>
+  <div class="cohort-alerts">
+    <label class="layer-opt"><input type="checkbox" id="cohort-alerts"> Cohort alerts (Hyperdash winners)</label>
+    <p class="dlg-note">Rings when winners flip between net long and net short on the open chart or a watchlist market, and when a winner opens a position on the open chart of at least
+      <select id="cohort-alert-min" aria-label="Smallest position to alert on">
+        <option value="250000">$250K</option>
+        <option value="500000">$500K</option>
+        <option value="1000000">$1M</option>
+        <option value="5000000">$5M</option>
+      </select>
+    </p>
+  </div>
   <p class="dlg-note">Alerts are saved in this browser and only ring while heat.rip is open.</p>
 </dialog>
 

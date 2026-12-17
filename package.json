@@ -13,7 +13,8 @@
     "telegram:login": "tsx scripts/telegram-login.ts",
     "railway:telegram-session": "bash scripts/railway-set-telegram-session.sh",
     "railway:unstick": "bash scripts/railway-unstick-queue.sh",
-    "build": "npm run build:css && npm run prefetch:tickers",
+    "build:js": "esbuild app/js/main.js --bundle --minify --format=esm --target=es2020 --outfile=app/dist/main.js",
+    "build": "npm run build:css:min && npm run build:js && npm run prefetch:tickers",
     "start": "NODE_OPTIONS='--dns-result-order=ipv4first' tsx src/server/index.ts",
     "ingest": "tsx src/ingestion/index.ts",
     "server": "tsx src/server/index.ts"
@@ -26,6 +27,7 @@
   },
   "devDependencies": {
     "@types/ws": "^8.5.0",
+    "esbuild": "^0.28.2",
     "tailwindcss": "^3.4.17",
     "typescript": "^5.6.0"
   }

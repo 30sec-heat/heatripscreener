@@ -2,6 +2,7 @@ import http from 'http';
 import fs from 'fs';
 import path from 'path';
 import zlib from 'zlib';
+import crypto from 'crypto';
 import { fileURLToPath } from 'url';
 import { SERVER_PORT, SYMBOLS, TIMEFRAMES } from '../shared/config.js';
 import { fetchMarketRows, getMarket, getMarkets, setMarkets, withHlPrices, type Market } from '../shared/markets.js';
@@ -24,6 +25,8 @@ import {
   startHyperdashIngestion,
   getHyperdashForChartSymbol,
   getHyperdashBook,
+  getHyperdashNetHistory,
+  getHyperdashLiqs,
   getHyperdashNetByAsset,
   hyperdashProfileUrl,
   hyperdashStatus,
@@ -58,6 +61,52 @@ function sendCompressed(
     res.writeHead(200, h);
     res.end(err ? body : out);
   });
+}
+
+/**
+ * Production build (`npm run build`): the scripts as one minified file. It and the stylesheet are
+ * then served under a content hash and cached by browsers for good; the page itself is never cached,
+ * so a deploy still shows up on the next load. Without a build (local work) the modules are served as they are.
+ */
+const BUNDLE = path.join(APP_DIR, 'dist/main.js');
+const hashOf = (file: string) => crypto.createHash('sha1').update(fs.readFileSync(file)).digest('hex').slice(0, 12);
+function buildIndexHtml(): string | null {
+  try {
+    const built = fs.statSync(BUNDLE).mtimeMs;
+    const jsDir = path.join(APP_DIR, 'js');
+    // A bundle older than the sources is left over from an earlier build: ignore it.
+    if (fs.readdirSync(jsDir).some((f) => fs.statSync(path.join(jsDir, f)).mtimeMs > built)) return null;
+    return fs
+      .readFileSync(path.join(APP_DIR, 'index.html'), 'utf8')
+      .replace(/^<link rel="modulepreload"[^>]*>\r?\n/gm, '')
+      .replace('src="/js/main.js"', `src="/dist/main.js?v=${hashOf(BUNDLE)}"`)
+      .replace('href="/styles.css"', `href="/styles.css?v=${hashOf(path.join(APP_DIR, 'styles.css'))}"`);
+  } catch {
+    return null;
+  }
+}
+const INDEX_HTML = buildIndexHtml();
+console.log(INDEX_HTML ? '[static] serving the minified bundle' : '[static] serving source modules (no current build)');
+
+/** Gzipped static files, kept so each is compressed once and not on every request. */
+const gzCache = new Map<string, Buffer>();
+function sendStatic(req: http.IncomingMessage, res: http.ServerResponse, headers: Record<string, string>, body: Buffer) {
+  const h: Record<string, string> = { ...headers, Vary: 'Accept-Encoding' };
+  if (body.length < 1024 || !/\bgzip\b/.test(String(req.headers['accept-encoding'] ?? ''))) {
+    res.writeHead(200, h);
+    res.end(body);
+    return;
+  }
+  const key = headers.ETag;
+  let gz = gzCache.get(key);
+  if (!gz) {
+    gz = zlib.gzipSync(body, { level: 9 });
+    if (gzCache.size > 200) gzCache.clear();
+    gzCache.set(key, gz);
+  }
+  h['Content-Encoding'] = 'gzip';
+  res.writeHead(200, h);
+  res.end(gz);
 }
 
 const TICKERS_SNAPSHOT = path.join(APP_DIR, 'tickers.json');
@@ -146,7 +195,8 @@ async function handleRequest(req: http.IncomingMessage, res: http.ServerResponse
     const symbol = url.searchParams.get('symbol') ?? 'BTCUSDT';
     const tfSec = Number(url.searchParams.get('tf')) || 60;
     const perVenueOi = url.searchParams.get('perVenueOi') === '1';
-    const venues = (url.searchParams.get('venues') ?? '').split(',');
+    // `oi=0`: price only (the compare overlay).
+    const venues = url.searchParams.get('oi') === '0' ? null : (url.searchParams.get('venues') ?? '').split(',');
     if (!isKnownSymbol(symbol)) {
       res.writeHead(404); res.end('Unknown symbol');
       return;
@@ -297,7 +347,13 @@ async function handleRequest(req: http.IncomingMessage, res: http.ServerResponse
       'Access-Control-Allow-Origin': '*',
       'Cache-Control': 'public, max-age=8',
     });
-    res.end(JSON.stringify({ positions, book: getHyperdashBook(symbol), status: hyperdashStatus() }));
+    res.end(JSON.stringify({
+        positions,
+        book: getHyperdashBook(symbol),
+        netHistory: getHyperdashNetHistory(symbol),
+        liqs: getHyperdashLiqs(symbol),
+        status: hyperdashStatus(),
+      }));
     return;
   }
 
@@ -326,13 +382,18 @@ async function handleRequest(req: http.IncomingMessage, res: http.ServerResponse
     const headers: Record<string, string> = {
       'Content-Type': MIME[ext] ?? 'application/octet-stream',
       // Code is revalidated on every load so a deploy shows up at once; images are reused for a day.
-      'Cache-Control': isImage ? 'private, max-age=86400' : 'private, no-cache',
+      // A hashed address never changes its content, so it can be kept for a year.
+      'Cache-Control': url.searchParams.has('v')
+        ? 'public, max-age=31536000, immutable'
+        : isImage
+          ? 'private, max-age=86400'
+          : 'private, no-cache',
       ETag: `W/"${st.size.toString(16)}-${Math.floor(st.mtimeMs).toString(16)}"`,
     };
     if (req.headers['if-none-match'] === headers.ETag) { res.writeHead(304, headers); res.end(); return; }
-    const data = fs.readFileSync(filePath);
+    const data = url.pathname === '/' && INDEX_HTML ? Buffer.from(INDEX_HTML) : fs.readFileSync(filePath);
     if (isImage && ext !== '.svg') { res.writeHead(200, headers); res.end(data); }
-    else sendCompressed(req, res, headers, data);
+    else sendStatic(req, res, headers, data);
   } catch { res.writeHead(404); res.end('Not Found'); }
 }
 

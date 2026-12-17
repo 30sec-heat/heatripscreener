@@ -39,6 +39,12 @@ const FILLS_WINDOW_MS = 10 * DAY;
 const FILLS_CAP = 2000;
 const REVERIFY_MS = 15 * 60_000;
 const SAVE_DEBOUNCE_MS = 60_000;
+/** Liquidation prices move with margin and funding; re-read them this often while a market is open. */
+const LIQ_REFRESH_MS = 30 * 60_000;
+/** A wallet-state call is cheap for Hyperliquid (weight 2), so those may go faster than fills. */
+const HL_STATE_GAP_MS = 1200;
+const HISTORY_MS = 7.5 * DAY;
+const HISTORY_CAP = 3000;
 
 export const HYPERDASH_COHORTS = {
   very_profitable: { label: 'Very profitable', range: '+$100K to +$1M all-time PnL' },
@@ -79,6 +85,9 @@ export type HyperdashPosition = {
   /** The wallet was missing from the last cohort pages (shrank, or left the cohort): unconfirmed. */
   absent: boolean;
   verifiedMs: number;
+  /** Liquidation price from Hyperliquid, and when it was read (0: never). */
+  liqPx?: number | null;
+  liqMs?: number;
 };
 
 type CohortTrader = {
@@ -111,6 +120,8 @@ const QUERY = `query GetPnlCohort($id: String!, $limit: Int!, $offset: Int!, $so
 }`;
 
 const store = new Map<string, HyperdashPosition>();
+/** Per asset: [time, winners' net USD, losers' net USD] at each poll where it changed. */
+const history = new Map<string, [number, number, number][]>();
 /** Cohorts polled without a gap since; before that, anything new may have opened at any time. */
 const baselined = new Set<HyperdashCohort>();
 /** Markets a chart asked for, and when: the only ones worth Hyperliquid look-ups. */
@@ -131,7 +142,11 @@ const num = (v: unknown): number | null => {
 
 function loadDisk() {
   try {
-    const d = JSON.parse(fs.readFileSync(DATA_PATH, 'utf8')) as { positions?: HyperdashPosition[] };
+    const d = JSON.parse(fs.readFileSync(DATA_PATH, 'utf8')) as {
+      positions?: HyperdashPosition[];
+      history?: Record<string, [number, number, number][]>;
+    };
+    for (const [k, rows] of Object.entries(d.history ?? {})) if (Array.isArray(rows)) history.set(k, rows);
     for (const p of d.positions ?? []) {
       if (!p?.wallet || !p.coin || !(p.cohort in HYPERDASH_COHORTS)) continue;
       p.lastTradeMs ??= 0;
@@ -149,7 +164,7 @@ function scheduleSave() {
     saveTimer = null;
     fs.promises
       .mkdir(path.dirname(DATA_PATH), { recursive: true })
-      .then(() => fs.promises.writeFile(DATA_PATH, JSON.stringify({ positions: [...store.values()] }), 'utf8'))
+      .then(() => fs.promises.writeFile(DATA_PATH, JSON.stringify({ positions: [...store.values()], history: Object.fromEntries(history) }), 'utf8'))
       .catch(() => {
         /* read-only disk */
       });
@@ -200,8 +215,11 @@ function requestLookups() {
   for (const p of store.values()) {
     const needsFills = !p.openChecked || (p.closedMs != null && !p.exitChecked);
     const needsState = p.closedMs == null && p.absent && now - p.verifiedMs > REVERIFY_MS;
-    if ((!needsFills && !needsState) || !isWanted(p.coin, now)) continue;
+    const needsLiq = p.closedMs == null && now - (p.liqMs ?? 0) > LIQ_REFRESH_MS;
+    if ((!needsFills && !needsState && !needsLiq) || !isWanted(p.coin, now)) continue;
     if (needsState) enqueue(p.wallet, 'state', now);
+    // Liquidation prices come last, biggest positions first.
+    else if (needsLiq) enqueue(p.wallet, 'state', p.notional);
     if (!needsFills) continue;
     // Seen opening or closing: recent for certain, so first. The rest by how recently the wallet traded.
     const live = p.openedMs != null || p.closedMs != null;
@@ -226,16 +244,20 @@ async function work() {
   if (working) return;
   working = true;
   try {
+    let lastKind: Job['kind'] = 'state';
     for (;;) {
-      const job = queue.shift();
+      // Take turns between the two kinds, so liquidation prices do not wait behind every fills look-up.
+      const turn = queue.findIndex((j) => j.kind !== lastKind);
+      const job = queue.splice(turn < 0 ? 0 : turn, 1)[0];
       if (!job) break;
+      lastKind = job.kind;
       try {
         if (job.kind === 'fills') await resolveFromFills(job.wallet);
         else await verifyState(job.wallet);
       } catch {
         /* asked for again while the market stays on screen */
       }
-      await sleep(HL_GAP_MS);
+      await sleep(job.kind === 'state' ? HL_STATE_GAP_MS : HL_GAP_MS);
     }
   } finally {
     working = false;
@@ -328,15 +350,15 @@ async function verifyState(wallet: string) {
   const open = positionsOf(wallet).filter((p) => p.closedMs == null);
   if (!open.length) return;
   const dexes = new Set(open.map((p) => (p.coin.includes(':') ? p.coin.split(':')[0] : '')));
-  const live = new Map<string, { szi: number; upnl: number | null }>();
+  const live = new Map<string, { szi: number; upnl: number | null; liq: number | null }>();
   for (const dex of dexes) {
     const st = (await hlInfo({ type: 'clearinghouseState', user: wallet, ...(dex ? { dex } : {}) })) as {
-      assetPositions?: { position?: { coin?: string; szi?: string; unrealizedPnl?: string } }[];
+      assetPositions?: { position?: { coin?: string; szi?: string; unrealizedPnl?: string; liquidationPx?: string | null } }[];
     };
     if (!Array.isArray(st?.assetPositions)) return; // unknown answer: leave everything as it is
     for (const a of st.assetPositions) {
       const c = a.position;
-      if (c?.coin) live.set(c.coin, { szi: Number(c.szi), upnl: num(c.unrealizedPnl) });
+      if (c?.coin) live.set(c.coin, { szi: Number(c.szi), upnl: num(c.unrealizedPnl), liq: num(c.liquidationPx) });
     }
   }
   const now = Date.now();
@@ -346,6 +368,8 @@ async function verifyState(wallet: string) {
       p.verifiedMs = now;
       p.lastSeenMs = now;
       p.unrealizedPnl = l.upnl;
+      p.liqPx = l.liq;
+      p.liqMs = now;
     } else close(p, now);
   }
   scheduleSave();
@@ -462,6 +486,33 @@ function applyCohort(cohort: HyperdashCohort, traders: CohortTrader[]) {
   baselined.add(cohort);
 }
 
+function netByAsset(): Map<string, [number, number]> {
+  const out = new Map<string, [number, number]>();
+  for (const p of store.values()) {
+    if (p.closedMs != null) continue;
+    const k = assetKey(p.coin);
+    let v = out.get(k);
+    if (!v) out.set(k, (v = [0, 0]));
+    v[p.cohort === 'very_profitable' ? 0 : 1] += p.side === 'long' ? p.notional : -p.notional;
+  }
+  return out;
+}
+
+/** After a complete poll: note each asset's cohort net exposure, if it moved since the last note. */
+function recordHistory() {
+  const now = Date.now();
+  const net = netByAsset();
+  for (const k of new Set([...net.keys(), ...history.keys()])) {
+    const [w, l] = net.get(k) ?? [0, 0];
+    let rows = history.get(k);
+    const last = rows?.[rows.length - 1];
+    if (last ? Math.round(last[1]) === Math.round(w) && Math.round(last[2]) === Math.round(l) : !w && !l) continue;
+    if (!rows) history.set(k, (rows = []));
+    rows.push([now, Math.round(w), Math.round(l)]);
+    while (rows.length > HISTORY_CAP || (rows.length > 1 && rows[1][0] < now - HISTORY_MS)) rows.shift();
+  }
+}
+
 async function pollOnce() {
   status.lastPollMs = Date.now();
   let ok = true;
@@ -478,6 +529,7 @@ async function pollOnce() {
   if (ok) {
     status.lastOkMs = Date.now();
     status.lastError = '';
+    recordHistory();
   }
   prune();
   requestLookups();
@@ -549,17 +601,24 @@ export function getHyperdashBook(chartSymbol: string): HyperdashBookRow[] {
  * Reading it keeps the cohort poll awake, but queues no Hyperliquid look-ups.
  */
 export function getHyperdashNetByAsset(): Map<string, [number, number]> {
-  const out = new Map<string, [number, number]>();
-  if (process.env.HYPERDASH_DISABLE === '1') return out;
+  if (process.env.HYPERDASH_DISABLE === '1') return new Map();
   lastDemandMs = Date.now();
   void pollWhileWatched();
-  for (const p of store.values()) {
-    if (p.closedMs != null) continue;
-    const k = assetKey(p.coin);
-    let v = out.get(k);
-    if (!v) out.set(k, (v = [0, 0]));
-    v[p.cohort === 'very_profitable' ? 0 : 1] += p.side === 'long' ? p.notional : -p.notional;
-  }
+  return netByAsset();
+}
+
+/** Recorded cohort net exposure of one market: [time, winners, losers], oldest first. */
+export function getHyperdashNetHistory(chartSymbol: string): [number, number, number][] {
+  return history.get(chartAssetKey(chartSymbol)) ?? [];
+}
+
+/** Liquidation prices of the open cohort positions of one market, where Hyperliquid has been asked. */
+export function getHyperdashLiqs(chartSymbol: string) {
+  const want = chartAssetKey(chartSymbol);
+  const out: { px: number; usd: number; side: 'long' | 'short'; cohort: HyperdashCohort }[] = [];
+  for (const p of store.values())
+    if (p.closedMs == null && p.liqPx != null && p.liqPx > 0 && assetKey(p.coin) === want)
+      out.push({ px: p.liqPx, usd: Math.round(p.notional), side: p.side, cohort: p.cohort });
   return out;
 }
 

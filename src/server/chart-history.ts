@@ -87,13 +87,14 @@ async function fetchJoined(veloSymbol: string, tierCount: number, now: number, f
   return joinTiers(await Promise.all(TIER_MINUTES.slice(0, tierCount).map((_, i) => fetchTier(veloSymbol, i, now, fetchRows))));
 }
 
-export async function buildChartHistory(symbol: string, tfSec: number, perVenueOi: boolean, venues: string[]) {
+/** `venues`: null skips open interest altogether. */
+export async function buildChartHistory(symbol: string, tfSec: number, perVenueOi: boolean, venues: string[] | null) {
   const now = Date.now();
   const tierCount = Math.max(1, TIER_MINUTES.filter((m) => m * 60 <= tfSec).length);
   const market = getMarket(symbol);
   const oiSymbol = market?.oi ?? symbol;
   const usable = market?.hlOiOnly ? ['hyperliquid'] : ALL_EXCHANGES;
-  const picked = ALL_EXCHANGES.filter((ex) => venues.includes(ex));
+  const picked = ALL_EXCHANGES.filter((ex) => venues?.includes(ex));
   const oiVenues = (picked.length ? picked : ALL_EXCHANGES).filter((ex) => usable.includes(ex));
 
   const oiByEx: Record<string, { t: number; o: number; h: number; l: number; c: number }[]> = {};
@@ -104,7 +105,9 @@ export async function buildChartHistory(symbol: string, tfSec: number, perVenueO
 
   const [price] = await Promise.all([
     market?.hl ? fetchHlPrice(market.hl, tierCount, now) : fetchJoined(symbol, tierCount, now),
-    ...(perVenueOi
+    ...(!venues
+      ? []
+      : perVenueOi
       ? usable.map(async (ex) => put(ex, (await fetchJoined(buildPerVenueOISymbol(oiSymbol, ex), tierCount, now)).rows))
       : // One summed series for the selected venues, stored under the first of them.
         oiVenues.length
