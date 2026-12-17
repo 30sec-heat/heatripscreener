@@ -10,11 +10,12 @@ import { getMarket } from '../shared/markets.js';
 /**
  * Chart history, built from the finest data Velo still has for each period.
  *
- * Velo keeps ~2000 bars per resolution (1m ≈ 33h, 5m ≈ 7d, 15m ≈ 20d, 1h ≈ 83d). For a chart
+ * Velo keeps ~2000 bars per resolution (1m ≈ 33h, 5m ≈ 7d, 15m ≈ 20d, 1h ≈ 83d, 4h ≈ 330d; it has
+ * no daily rows, so the 1D chart is built from 4h ones). For a chart
  * timeframe we load every resolution up to it and join them: 1m for the recent part, then coarser
  * rows going back. The client computes net L/S on these rows and aggregates them to the timeframe.
  */
-const TIER_MINUTES = [1, 5, 15, 60];
+const TIER_MINUTES = [1, 5, 15, 60, 240];
 const BARS_PER_TIER = 1990;
 const MIN = 60_000;
 /** A coarser tier runs this far into the finer one, so cached tiers still meet as time moves on. */

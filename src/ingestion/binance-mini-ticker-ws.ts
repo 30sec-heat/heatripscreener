@@ -36,6 +36,7 @@ const bySym = new Map<string, Live>();
 /** Merge live all-markets mini tickers into REST snapshot rows (prices + 24h % from o/c + quote vol). */
 export function applyLiveTickerOverlay<T extends SlimTicker>(rows: T[]): T[] {
   wantedAt = Date.now();
+  wake?.();
   return rows.map((r) => {
     const L = bySym.get(r.symbol);
     if (!L || !Number.isFinite(L.c)) return r;
@@ -51,9 +52,16 @@ export function applyLiveTickerOverlay<T extends SlimTicker>(rows: T[]): T[] {
   });
 }
 
+/** The stream carries every market every second; with nobody on the site it is closed. */
+const IDLE_CLOSE_MS = 3 * 60_000;
+let wake: (() => void) | null = null;
+
 export function startBinanceMiniTickerWs() {
+  let sock: WebSocket | null = null;
   function connect() {
+    if (sock) return;
     const ws = new WebSocket(MINI_URL);
+    sock = ws;
     ws.on('message', (buf) => {
       lastMsgAt = Date.now();
       try {
@@ -75,7 +83,10 @@ export function startBinanceMiniTickerWs() {
         /* ignore */
       }
     });
-    ws.on('close', () => setTimeout(connect, 2500));
+    ws.on('close', () => {
+      sock = null;
+      if (Date.now() - wantedAt < IDLE_CLOSE_MS) setTimeout(connect, 2500);
+    });
     ws.on('error', () => {
       try {
         ws.close();
@@ -85,7 +96,12 @@ export function startBinanceMiniTickerWs() {
     });
   }
 
+  wake = connect;
+  wantedAt = Date.now();
   connect();
+  setInterval(() => {
+    if (sock && Date.now() - wantedAt > IDLE_CLOSE_MS) sock.close();
+  }, 30_000).unref();
   void pollWhileSilent();
   console.log('[binance-mini] !miniTicker@arr → live sidebar prices');
 }

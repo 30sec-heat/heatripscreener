@@ -12,6 +12,8 @@ const BUCKET_MS = 60_000;
 /** How often to refetch the tail of 1m bars from Velo (forming candle = Velo’s last open bucket). */
 export const VELO_LIVE_POLL_MS = Math.max(2000, Number(process.env.VELO_LIVE_POLL_MS) || 4000);
 const LOOKBACK_MS = 3 * 3600000;
+/** Once a market is being followed, each poll only needs the bars since the last one. */
+const TAIL_MS = 20 * 60_000;
 
 const IDLE_MS = 8000;
 
@@ -60,7 +62,8 @@ function rowToBar(symbol: string, row: number[]): Bar {
 async function pollSymbol(symbol: string) {
   const now = Date.now();
   const hl = getMarket(symbol)?.hl;
-  const raw = hl ? recentHlRows(hl) : await fetchVeloRaw(symbol, PRICE_RES, now - LOOKBACK_MS, now);
+  const back = initDone.get(symbol) ? TAIL_MS : LOOKBACK_MS;
+  const raw = hl ? recentHlRows(hl) : await fetchVeloRaw(symbol, PRICE_RES, now - back, now);
   if (!raw.length) return;
 
   const sorted = [...raw].sort((a, b) => a[0] - b[0]);

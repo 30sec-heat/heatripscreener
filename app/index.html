@@ -48,6 +48,8 @@
       <button type="button" class="seg-btn" data-tf="300">5m</button>
       <button type="button" class="seg-btn" data-tf="900">15m</button>
       <button type="button" class="seg-btn" data-tf="3600">1h</button>
+      <button type="button" class="seg-btn" data-tf="14400">4h</button>
+      <button type="button" class="seg-btn" data-tf="86400">1D</button>
     </div>
     <details class="layers-dd" id="layers-dd" aria-label="Chart indicators menu">
       <summary class="seg-btn layers-sum">Indicators ▾</summary>
@@ -60,11 +62,16 @@
         <label class="layer-opt" title="Reversion screener: $ vol &gt; p95 + RSI extremes"><input type="checkbox" data-ind="rev"> Rev screener</label>
         <label class="layer-opt" title="Vol range % p99 crossover + RSI"><input type="checkbox" data-ind="vrng"> R% vol sniper</label>
         <label class="layer-opt" title="Volume bars blended in the price pane (under candles)"><input type="checkbox" data-ind="volume"> Volume (main)</label>
+        <label class="layer-opt" title="Exponential moving averages: 20, 50 and 200 bars"><input type="checkbox" data-ind="ema"> EMA 20 / 50 / 200</label>
+        <label class="layer-opt" title="Volume-weighted average price, restarted each day (UTC)"><input type="checkbox" data-ind="vwap"> VWAP (daily)</label>
+        <label class="layer-opt" title="Relative strength index, 14 bars"><input type="checkbox" data-ind="rsi"> RSI 14</label>
+        <label class="layer-opt" title="Volume traded at each price over the bars on screen; the busiest price is highlighted"><input type="checkbox" data-ind="vprofile"> Volume profile</label>
         <label class="layer-opt" title="Per-venue lines for OI / net L−S"><input type="checkbox" data-ind="split"> Split by venue</label>
         <label class="layer-opt"><input type="checkbox" data-ind="headlines"> Headlines</label>
         <label class="layer-opt"><input type="checkbox" data-ind="mirrorly" checked> Mirrorly</label>
         <label class="layer-opt" title="Hyperdash 'Very profitable' wallets (+$100K to +$1M all-time PnL): positions of $100K or more"><input type="checkbox" data-ind="hdprofit" checked> HD winners</label>
         <label class="layer-opt" title="Hyperdash 'Very unprofitable' wallets (-$100K to -$1M all-time PnL): positions of $100K or more"><input type="checkbox" data-ind="hdloss" checked> HD losers</label>
+        <label class="layer-opt" title="Net long minus short exposure of each Hyperdash cohort on this market (positions of $100K or more, last 7 days)"><input type="checkbox" data-ind="hdnet" checked> HD cohort net</label>
         <label class="layer-opt"><input type="checkbox" data-ind="obwalls"> OB walls</label>
       </div>
     </details>
@@ -107,6 +114,7 @@
       <canvas id="cv" tabindex="0" role="img" aria-label="Price chart. Scroll or pinch to zoom, drag to pan, double-click or double-tap to reset. Keys: arrows pan, plus and minus zoom, 0 resets."></canvas>
       <div id="dsel" role="toolbar" aria-label="Drawing style" hidden></div>
       <div id="stale" role="status" hidden>Reconnecting. Prices may be out of date.</div>
+      <button type="button" id="log-btn" aria-pressed="false" title="Logarithmic price scale">log</button>
       <div id="sbw"><div id="sbt"></div></div>
     </div>
   </div>
@@ -124,8 +132,10 @@
         <button type="button" class="seg-btn on" data-tsort="vol" title="By 24h volume. Click again to reverse.">Vol</button>
         <button type="button" class="seg-btn" data-tsort="chg" title="By 24h change. Click again to reverse.">%</button>
         <button type="button" class="seg-btn" data-tsort="alpha" title="Alphabetical. Click again to reverse.">A–Z</button>
+        <button type="button" class="seg-btn" data-tsort="hd" title="Where Hyperdash winners and losers disagree most (positions of $100K+). ▲ winners long, losers short. ▼ the reverse.">W/L</button>
       </div>
     </div>
+    <div class="ti-head" aria-hidden="true"><span class="ti-h-sym">Symbol</span><span class="ti-price">Last</span><span class="ti-abs">Chg</span><span class="ti-ch">Chg%</span></div>
     <button type="button" id="keep-order" hidden>Save this order as mine</button>
     <div id="tl" class="min-h-0 flex-1 overflow-y-auto"></div>
   </aside>

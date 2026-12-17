@@ -18,10 +18,13 @@ import {
   startMirrorlyIngestion,
   getMirrorlyForChartSymbol,
   mirrorlyProfileUrl,
+  chartAssetKey,
 } from './mirrorly.js';
 import {
   startHyperdashIngestion,
   getHyperdashForChartSymbol,
+  getHyperdashBook,
+  getHyperdashNetByAsset,
   hyperdashProfileUrl,
   hyperdashStatus,
   HYPERDASH_COHORTS,
@@ -95,8 +98,10 @@ async function refreshTickers() {
     }
   }
 
-  setTimeout(refreshTickers, 12_000);
+  // Nobody on the site: the list only needs to stay roughly current.
+  setTimeout(refreshTickers, Date.now() - tickersWantedAt < 60_000 ? 12_000 : 120_000);
 }
+let tickersWantedAt = Date.now();
 
 function isKnownSymbol(s: unknown): s is string {
   return typeof s === 'string' && getMarket(s) !== undefined;
@@ -169,6 +174,7 @@ async function handleRequest(req: http.IncomingMessage, res: http.ServerResponse
     res.end(JSON.stringify(SYMBOLS)); return;
   }
   if (url.pathname === '/api/tickers' || url.pathname === '/tickers.json') {
+    tickersWantedAt = Date.now();
     sendCompressed(
       req,
       res,
@@ -291,7 +297,24 @@ async function handleRequest(req: http.IncomingMessage, res: http.ServerResponse
       'Access-Control-Allow-Origin': '*',
       'Cache-Control': 'public, max-age=8',
     });
-    res.end(JSON.stringify({ positions, status: hyperdashStatus() }));
+    res.end(JSON.stringify({ positions, book: getHyperdashBook(symbol), status: hyperdashStatus() }));
+    return;
+  }
+
+  // Per market: [winners' net USD, losers' net USD] over open positions; markets with none are left out.
+  if (url.pathname === '/api/hyperdash-net') {
+    const byAsset = getHyperdashNetByAsset();
+    const net: Record<string, [number, number]> = {};
+    for (const m of getMarkets()) {
+      const v = byAsset.get(chartAssetKey(m.symbol));
+      if (v && (v[0] || v[1])) net[m.symbol] = [Math.round(v[0]), Math.round(v[1])];
+    }
+    sendCompressed(
+      req,
+      res,
+      { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'public, max-age=30' },
+      JSON.stringify({ net, status: hyperdashStatus() }),
+    );
     return;
   }
 

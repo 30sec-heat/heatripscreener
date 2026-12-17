@@ -22,8 +22,10 @@ import {
   pickMirrorlyHit,
   mirrorlyHitKey,
   showMirrorlyTip,
+  showClusterTip,
   hideMirrorlyTip,
 } from './mirrorly-ui.js';
+import { computeRSI } from './rsi.js';
 import {
   newsItems,
   newsHits,
@@ -190,6 +192,11 @@ const ind = {
   mirrorly: true,
   hdprofit: true,
   hdloss: true,
+  hdnet: true,
+  ema: false,
+  vwap: false,
+  rsi: false,
+  vprofile: false,
   obwalls: false,
 };
 /** Raised when the default indicators change, so saved choices from before are replaced once. */
@@ -318,6 +325,7 @@ document.querySelectorAll('input[data-ind]').forEach((inp) => {
         hideMirrorlyTip();
       }
     }
+    if (kk === 'hdnet' && ind.hdnet) void refreshHyperdash();
     if (kk === 'hdprofit' || kk === 'hdloss') {
       if (ind[kk]) void refreshHyperdash();
       mirrorlyTipPinned = false;
@@ -449,6 +457,13 @@ const drawings = initDrawings({
   size: () => ({ W, H, bottom: H - pB }),
   redraw: () => scheduleRedraw(),
   toast: (...a) => toast(...a),
+  /** Price alert at a drawn level. */
+  alertAt: (price) => {
+    armAlertOutputs();
+    const err = addAlert(sym, Number(fP(price)), Number(lastP ?? NaN));
+    toast(err || `Alert set at ${fP(price)}`, err ? 2600 : 2200);
+    if (!err) renderAlerts();
+  },
 });
 /** The current press was taken by a drawing (placing or moving one), so it is not a pan or a tap. */
 let drawCaptured = false;
@@ -506,14 +521,18 @@ async function refreshMirrorly() {
 
 /** Hyperdash cohort positions (very profitable / very unprofitable wallets) from GET /api/hyperdash. */
 let hyperdashRows = [];
+/** Every tracked cohort position of this market (dated or not), for the cohort net panel. */
+let hyperdashBook = [];
+const cohortsOn = () => ind.hdprofit || ind.hdloss || ind.hdnet;
 async function refreshHyperdash() {
-  if (!ind.hdprofit && !ind.hdloss) return;
+  if (!cohortsOn()) return;
   const forSym = sym;
   try {
     const r = await fetch(`/api/hyperdash?symbol=${encodeURIComponent(forSym)}`, { cache: 'no-store' });
     if (!r.ok || forSym !== sym) return;
     const j = await r.json();
     hyperdashRows = Array.isArray(j.positions) ? j.positions : [];
+    hyperdashBook = Array.isArray(j.book) ? j.book : [];
     scheduleRedraw();
   } catch (_e) {
     /* ignore */
@@ -531,7 +550,150 @@ function markerRows() {
   );
 }
 
-const TIMEFRAMES = [60, 300, 900, 3600];
+/** Per market: [winners' net USD, losers' net USD] over open cohort positions of $100K or more. */
+let hdNet = {};
+async function refreshHdNet() {
+  if (!cohortsOn()) return;
+  try {
+    const r = await fetch('/api/hyperdash-net');
+    if (!r.ok) return;
+    const j = await r.json();
+    hdNet = j.net && typeof j.net === 'object' ? j.net : {};
+    renT();
+  } catch (_e) {
+    /* ignore */
+  }
+}
+/** How far apart the two cohorts are on a market: positive when winners lean long and losers short. */
+function hdSplit(symbol) {
+  const v = hdNet[symbol];
+  return v ? v[0] - v[1] : 0;
+}
+
+/**
+ * Classic overlays (EMAs, session VWAP, RSI) over all loaded bars. `all` is a new array whenever
+ * the data or the timeframe changes, so it keys the cache.
+ */
+let overlayCache = { all: null };
+function emaOf(all, n) {
+  const k = 2 / (n + 1);
+  const out = new Array(all.length);
+  let e = all[0].c;
+  for (let i = 0; i < all.length; i++) {
+    if (i) e = all[i].c * k + e * (1 - k);
+    out[i] = i >= n - 1 ? e : NaN;
+  }
+  return out;
+}
+function getOverlays(all) {
+  if (overlayCache.all !== all) overlayCache = { all };
+  return overlayCache;
+}
+const EMA_SET = [
+  [20, '#f0b90b'],
+  [50, '#5b9cf6'],
+  [200, '#c084fc'],
+];
+function emas(all) {
+  const c = getOverlays(all);
+  return (c.ema ??= EMA_SET.map(([n]) => emaOf(all, n)));
+}
+/** Volume-weighted average price, restarted each UTC day. */
+function vwapOf(all) {
+  const c = getOverlays(all);
+  if (c.vwap) return c.vwap;
+  const out = new Array(all.length);
+  let day = NaN;
+  let pv = 0;
+  let vol = 0;
+  for (let i = 0; i < all.length; i++) {
+    const b = all[i];
+    const d = Math.floor(b.t / 86400000);
+    if (d !== day) {
+      day = d;
+      pv = 0;
+      vol = 0;
+    }
+    const v = b.v || 0;
+    pv += ((b.h + b.l + b.c) / 3) * v;
+    vol += v;
+    out[i] = vol > 0 ? pv / vol : NaN;
+  }
+  return (c.vwap = out);
+}
+function rsiOf(all) {
+  const c = getOverlays(all);
+  return (c.rsi ??= computeRSI(all));
+}
+
+/** Net exposure of each cohort at every bar, from when each tracked position opened and closed. */
+const COHORT_NET_DAYS = 7;
+const COHORT_WIN = '#e6b422';
+const COHORT_LOSE = '#a78bfa';
+let cohortNetCache = { all: null, book: null, win: [], lose: [] };
+function getCohortNet(all) {
+  if (cohortNetCache.all === all && cohortNetCache.book === hyperdashBook) return cohortNetCache;
+  const tfMs = tf * 1000;
+  const n = all.length;
+  const series = (cohort) => {
+    const ev = [];
+    let cur = 0;
+    for (const r of hyperdashBook) {
+      if (r.cohort !== cohort || !(r.notional > 0)) continue;
+      const usd = r.side === 'long' ? r.notional : -r.notional;
+      if (r.openedMs == null) cur += usd; // open since before the tracked window
+      else ev.push([r.openedMs, usd]);
+      if (r.closedMs != null) ev.push([r.closedMs, -usd]);
+    }
+    ev.sort((a, b) => a[0] - b[0]);
+    const out = new Array(n);
+    let j = 0;
+    for (let i = 0; i < n; i++) {
+      const until = i === n - 1 ? Infinity : all[i].t + tfMs;
+      while (j < ev.length && ev[j][0] < until) cur += ev[j++][1];
+      out[i] = cur;
+    }
+    return out;
+  };
+  cohortNetCache = { all, book: hyperdashBook, win: series('very_profitable'), lose: series('very_unprofitable') };
+  return cohortNetCache;
+}
+
+/** Volume by price over the bars on screen. */
+let vpCache = { all: null, st: -1, end: -1, bins: 0 };
+function volumeProfile(all, st, end, bins) {
+  if (vpCache.all === all && vpCache.st === st && vpCache.end === end && vpCache.bins === bins) return vpCache;
+  let lo = Infinity;
+  let hi = -Infinity;
+  for (let i = st; i < end; i++) {
+    lo = Math.min(lo, all[i].l);
+    hi = Math.max(hi, all[i].h);
+  }
+  const step = (hi - lo) / bins || 1;
+  const arr = new Float64Array(bins);
+  for (let i = st; i < end; i++) {
+    const b = all[i];
+    const v = b.v || 0;
+    if (!v) continue;
+    const i0 = Math.max(0, Math.min(bins - 1, Math.floor((b.l - lo) / step)));
+    const i1 = Math.max(0, Math.min(bins - 1, Math.floor((b.h - lo) / step)));
+    const share = v / (i1 - i0 + 1);
+    for (let k = i0; k <= i1; k++) arr[k] += share;
+  }
+  let max = 0;
+  let poc = 0;
+  for (let k = 0; k < bins; k++)
+    if (arr[k] > max) {
+      max = arr[k];
+      poc = k;
+    }
+  vpCache = { all, st, end, bins, lo, step, arr, max, poc };
+  return vpCache;
+}
+
+const TIMEFRAMES = [60, 300, 900, 3600, 14400, 86400];
+/** Log price axis: equal percentage moves take equal height. */
+let logScale = false;
 
 function setTf(sec) {
   const n = Number(sec);
@@ -765,6 +927,15 @@ cv.addEventListener('contextmenu', (e) => {
   e.preventDefault();
 });
 
+/** Tip for one marker, or the list of markers merged into one disc. */
+let hoverTipKey = '';
+const mirrorlyTipHidden = () => $('mirrorly-tip')?.hidden !== false;
+function showMarkTip(hit, clientX, clientY) {
+  hoverTipKey = mirrorlyHitKey(hit);
+  if (hit.items) showClusterTip(hit.items, clientX, clientY);
+  else showMirrorlyTip(hit.row, hit.kind, clientX, clientY);
+}
+
 /** Pin or unpin the Mirrorly / headline marker at a canvas point. */
 function toggleTipAt(mx, my, clientX, clientY) {
   if (markersOn() && lastLayout?.pL != null) {
@@ -787,7 +958,7 @@ function toggleTipAt(mx, my, clientX, clientY) {
         newsTipPinned = false;
         newsTipPinnedKey = '';
         hideNewsTip();
-        showMirrorlyTip(mh.row, mh.kind, clientX, clientY);
+        showMarkTip(mh, clientX, clientY);
       }
       return true;
     }
@@ -1064,7 +1235,7 @@ function onPointerMove(e) {
         hideMirrorlyTip();
       } else if (mh) {
         if (!newsTipPinned) hideNewsTip();
-        showMirrorlyTip(mh.row, mh.kind, e.clientX, e.clientY);
+        if (mirrorlyHitKey(mh) !== hoverTipKey || mirrorlyTipHidden()) showMarkTip(mh, e.clientX, e.clientY);
       } else if (nh) {
         hideMirrorlyTip();
         if (!newsTipPinned) showNewsTip(nh.title, nh.url, nh.macro, e.clientX, e.clientY);
@@ -1442,6 +1613,8 @@ function draw() {
   if (ind.netshorts) subs.push('netshorts');
   if (ind.oi) subs.push('oi');
   if (ind.osc) subs.push('osc');
+  if (ind.rsi) subs.push('rsi');
+  if (ind.hdnet && hyperdashBook.length) subs.push('hdnet');
   const gap = PANEL_GAP;
   const nSub = subs.length;
   let ohlcH = nSub ? totalH * ohlcFrac : totalH;
@@ -1491,29 +1664,59 @@ function draw() {
     hi = Math.max(hi, c.h);
     lo = Math.min(lo, c.l);
   }
-  const rn = hi - lo || hi * 0.001 || 1;
-  const mg = rn * 0.05 * priceYZoom;
-  hi += mg;
-  lo -= mg;
+  const useLog = logScale && lo > 0;
+  if (useLog) {
+    const lh = Math.log(hi);
+    const ll = Math.log(lo);
+    const mg = (lh - ll || 0.001) * 0.05 * priceYZoom;
+    hi = Math.exp(lh + mg);
+    lo = Math.exp(ll - mg);
+  } else {
+    const rn = hi - lo || hi * 0.001 || 1;
+    const mg = rn * 0.05 * priceYZoom;
+    hi += mg;
+    lo -= mg;
+  }
   const pRn = hi - lo;
+  const logLo = useLog ? Math.log(lo) : 0;
+  const logRn = useLog ? Math.log(hi) - logLo : 1;
   const cW = xRight - pL;
   const cw = cW / v;
   const bW = Math.max(1, Math.min(cw * 0.78, 15.5));
   const wkW = Math.max(1.2, Math.min(bW * 0.19, 2.35));
   const toX = (i) => pL + i * cw + cw / 2 + plotShiftX;
-  const toY = (p) => pT + (1 - (p - lo) / pRn) * ohlcH;
+  const toY = useLog
+    ? (p) => pT + (1 - (Math.log(Math.max(p, 1e-12)) - logLo) / logRn) * ohlcH
+    : (p) => pT + (1 - (p - lo) / pRn) * ohlcH;
+  /** Price at a canvas y in the price pane. */
+  const toP = useLog
+    ? (y) => Math.exp(logLo + (1 - (y - pT) / ohlcH) * logRn)
+    : (y) => hi - ((y - pT) / ohlcH) * pRn;
   /** Bar under the crosshair, or -1. */
   let xhI = showXH && !isDrag && mouseX >= pL && mouseX <= xRight ? Math.floor((mouseX - pL - plotShiftX) / cw) : -1;
   if (xhI >= shown.length) xhI = -1;
 
   // Price axis at round numbers, skipping any label the live-price tag would cover.
-  const tick = niceStep(pRn / Math.max(2, ohlcH / 62));
+  const ticks = [];
+  if (useLog) {
+    // Round prices spaced evenly on screen; the step follows the price level.
+    const rel = logRn / Math.max(2, ohlcH / 62);
+    for (let y = pT + ohlcH - 16; y > pT + 8; y -= 62) {
+      const raw = toP(y);
+      const step = niceStep((raw * rel) / 2);
+      const val = Math.round(raw / step) * step;
+      if (val > 0 && ticks[ticks.length - 1] !== val) ticks.push(val);
+    }
+  } else {
+    const tick = niceStep(pRn / Math.max(2, ohlcH / 62));
+    for (let k = Math.ceil(lo / tick); k * tick <= hi; k++) ticks.push(k * tick);
+  }
   const tagY = lastP != null ? toY(lastP) : -99;
   ctx.font = "10px -apple-system,BlinkMacSystemFont,'Segoe UI','Trebuchet MS',Roboto,Ubuntu,sans-serif";
   ctx.textAlign = 'left';
   ctx.lineWidth = 1;
-  for (let k = Math.ceil(lo / tick); k * tick <= hi; k++) {
-    const y = toY(k * tick);
+  for (const tickP of ticks) {
+    const y = toY(tickP);
     ctx.strokeStyle = chartTheme.grid;
     ctx.beginPath();
     ctx.moveTo(pL, y);
@@ -1521,7 +1724,7 @@ function draw() {
     ctx.stroke();
     if (y < pT + 5 || y > pT + ohlcH - 3 || Math.abs(y - tagY) < 13) continue;
     ctx.fillStyle = chartTheme.gridText;
-    ctx.fillText(fP(k * tick), xRight + 3, y + 3);
+    ctx.fillText(fP(tickP), xRight + 3, y + 3);
   }
   drawVerticalGrid(ctx, pL, xRight, pT, pT + ohlcH);
 
@@ -1562,6 +1765,24 @@ function draw() {
         const volH = (vv / mx) * volDepth;
         ctx.fillStyle = c.c >= c.o ? chartTheme.volBarBull : chartTheme.volBarBear;
         ctx.fillRect(x - bW / 2, pT + ohlcH - volH, bW, volH);
+      }
+      ctx.restore();
+    }
+  }
+
+  if (ind.vprofile && ohlcH > 40) {
+    const vp = volumeProfile(all, st, end, Math.max(12, Math.min(90, Math.round(ohlcH / 6))));
+    if (vp.max > 0) {
+      const maxW = cW * 0.24;
+      ctx.save();
+      for (let k = 0; k < vp.bins; k++) {
+        if (!vp.arr[k]) continue;
+        const y0 = toY(vp.lo + (k + 1) * vp.step);
+        const y1 = toY(vp.lo + k * vp.step);
+        const wBar = (vp.arr[k] / vp.max) * maxW;
+        ctx.globalAlpha = k === vp.poc ? 0.5 : 0.2;
+        ctx.fillStyle = k === vp.poc ? '#f0b90b' : chartTheme.gridText;
+        ctx.fillRect(xRight - wBar, y0 + 0.5, wBar, Math.max(1, y1 - y0 - 1));
       }
       ctx.restore();
     }
@@ -1626,6 +1847,45 @@ function draw() {
     ctx.rect(x - bW / 2 + 0.5, top + 0.5, bW - 1, Math.max(bot - top - 1, 0.5));
   }
   ctx.stroke();
+
+  const overlayLegend = [];
+  if (ind.ema || ind.vwap) {
+    ctx.save();
+    ctx.lineJoin = 'round';
+    ctx.lineWidth = 1.25;
+    const lineOver = (vals, col, breakAtDay) => {
+      ctx.strokeStyle = col;
+      ctx.beginPath();
+      let pen = false;
+      for (let i = 0; i < shown.length; i++) {
+        const val = vals[st + i];
+        if (!Number.isFinite(val)) {
+          pen = false;
+          continue;
+        }
+        if (breakAtDay && i && Math.floor(shown[i].t / 86400000) !== Math.floor(shown[i - 1].t / 86400000)) pen = false;
+        if (pen) ctx.lineTo(toX(i), toY(val));
+        else ctx.moveTo(toX(i), toY(val));
+        pen = true;
+      }
+      ctx.stroke();
+    };
+    const at = st + (xhI >= 0 ? xhI : shown.length - 1);
+    if (ind.ema) {
+      const sets = emas(all);
+      EMA_SET.forEach(([n, col], k) => {
+        lineOver(sets[k], col, false);
+        overlayLegend.push([`EMA ${n}${Number.isFinite(sets[k][at]) ? ' ' + fP(sets[k][at]) : ''}`, col]);
+      });
+    }
+    // A session VWAP means nothing on bars of a day or more.
+    if (ind.vwap && tf < 86400) {
+      const vw = vwapOf(all);
+      lineOver(vw, '#ff9800', true);
+      overlayLegend.push([`VWAP${Number.isFinite(vw[at]) ? ' ' + fP(vw[at]) : ''}`, '#ff9800']);
+    }
+    ctx.restore();
+  }
 
   if (ind.osc) drawPctArrows(ctx, shown, st, toX, toY);
 
@@ -1814,67 +2074,87 @@ function draw() {
   }
 
   const markRows = markerRows();
+  mirrorlyHits.length = 0;
   if (markRows.length) {
-    mirrorlyHits.length = 0;
     const cw = (xRight - pL) / Math.max(1, v);
     const xFor = (tMs) => mirrorlyXAt(tf, shown, tMs, toX, cw);
     const MR = 12;
     const bubGap = 5;
     const yClampM = (y) => Math.max(pT + MR + 5, Math.min(pT + ohlcH - MR - 5, y));
-    ctx.save();
-    ctx.globalAlpha = 0.62;
+    const marks = [];
     for (const row of markRows) {
-      const isCohort = row.source === 'hyperdash';
       const sideTint = row.side === 'short' ? chartTheme.mirrorlyShort : chartTheme.mirrorlyLong;
       const openMs = Date.parse(row.opened);
       if (Number.isNaN(openMs)) continue;
-      const xO = xFor(openMs);
-      if (xO == null || xO < pL || xO > xRight) continue;
-      const barE = mirrorlyBarForTime(tf, shown, openMs);
-      const yPriceE = toY(row.entryPrice);
       // Shorts sit above the bar, longs below it.
       const up = row.side === 'short' ? -1 : 1;
-      const yLowE = barE ? toY(up < 0 ? barE.h : barE.l) : yPriceE;
-      const yE = yClampM(yLowE + up * (MR + bubGap + mirrorlySidJit(row.positionId, 'en') * 0.35));
+      const yPriceE = toY(row.entryPrice);
+      const xO = xFor(openMs);
+      let yE = null;
+      if (xO != null && xO >= pL && xO <= xRight) {
+        const barE = mirrorlyBarForTime(tf, shown, openMs);
+        const yLowE = barE ? toY(up < 0 ? barE.h : barE.l) : yPriceE;
+        yE = yClampM(yLowE + up * (MR + bubGap + mirrorlySidJit(row.positionId, 'en') * 0.35));
+        marks.push({ x: xO, y: yE, stemY: yClampM(yLowE), row, kind: 'entry', tint: sideTint });
+      }
+      if (!row.closed) continue;
+      const closeMs = Date.parse(row.closed);
+      if (Number.isNaN(closeMs)) continue;
+      const xC = xFor(closeMs);
+      if (xC == null || xC < pL || xC > xRight) continue;
+      const pxC = mirrorlyPriceAtTime(shown, closeMs);
+      const yPriceX = pxC != null ? toY(pxC) : yPriceE;
+      const barX = mirrorlyBarForTime(tf, shown, closeMs);
+      const yLowX = barX ? toY(up < 0 ? barX.h : barX.l) : yPriceX;
+      let yX = yClampM(yLowX + up * (MR + bubGap + mirrorlySidJit(row.positionId, 'ex') * 0.35));
+      if (yE != null && Math.abs(xO - xC) < 22 && Math.abs(yE - yX) < 12) yX = yClampM(yX + up * 14);
+      marks.push({ x: xC, y: yX, stemY: yClampM(yLowX), row, kind: 'exit', tint: chartTheme.mirrorlyExit });
+    }
+
+    // Markers that would cover each other become one disc with a count; its tip lists them all.
+    const clusters = [];
+    const NEAR = MR * 1.1;
+    for (const m of marks) {
+      const c = clusters.find((q) => Math.abs(q.x - m.x) < NEAR && Math.abs(q.y - m.y) < NEAR);
+      if (c) c.items.push(m);
+      else clusters.push({ x: m.x, y: m.y, items: [m] });
+    }
+    ctx.save();
+    for (const c of clusters) {
+      const many = c.items.length > 1;
+      // The largest position speaks for the group.
+      const lead = c.items.reduce((a, m) => ((m.row.notionalUsd || 0) > (a.row.notionalUsd || 0) ? m : a));
+      const isExit = lead.kind === 'exit';
+      ctx.globalAlpha = many ? 0.85 : 0.62;
       ctx.strokeStyle = chartTheme.mirrorlyStem;
       ctx.lineWidth = 1;
+      if (isExit) ctx.setLineDash([2, 3]);
       ctx.beginPath();
-      ctx.moveTo(xO, yE);
-      ctx.lineTo(xO, yClampM(yLowE));
+      ctx.moveTo(c.x, c.y);
+      ctx.lineTo(c.x, c.items[0].stemY);
       ctx.stroke();
-      if (isCohort) drawCohortDisc(ctx, xO, yE, row.cohort, sideTint, false, MR);
-      else drawMirrorlyExchangeDisc(ctx, xO, yE, row.exchangeRef, sideTint, false, MR);
-      mirrorlyHits.push({ cx: xO, cy: yE, row, kind: 'entry' });
-
-      if (row.closed) {
-        const closeMs = Date.parse(row.closed);
-        if (!Number.isNaN(closeMs)) {
-          const xC = xFor(closeMs);
-          if (xC != null && xC >= pL && xC <= xRight) {
-            const pxC = mirrorlyPriceAtTime(shown, closeMs);
-            const yPriceX = pxC != null ? toY(pxC) : yPriceE;
-            const barX = mirrorlyBarForTime(tf, shown, closeMs);
-            const yLowX = barX ? toY(up < 0 ? barX.h : barX.l) : yPriceX;
-            let yX = yClampM(yLowX + up * (MR + bubGap + mirrorlySidJit(row.positionId, 'ex') * 0.35));
-            if (Math.abs(xO - xC) < 22 && Math.abs(yE - yX) < 12) yX = yClampM(yX + up * 14);
-            ctx.strokeStyle = chartTheme.mirrorlyStem;
-            ctx.lineWidth = 1;
-            ctx.setLineDash([2, 3]);
-            ctx.beginPath();
-            ctx.moveTo(xC, yX);
-            ctx.lineTo(xC, yClampM(yLowX));
-            ctx.stroke();
-            ctx.setLineDash([]);
-            if (isCohort) drawCohortDisc(ctx, xC, yX, row.cohort, chartTheme.mirrorlyExit, true, MR);
-            else drawMirrorlyExchangeDisc(ctx, xC, yX, row.exchangeRef, chartTheme.mirrorlyExit, true, MR);
-            mirrorlyHits.push({ cx: xC, cy: yX, row, kind: 'exit' });
-          }
-        }
+      ctx.setLineDash([]);
+      if (lead.row.source === 'hyperdash') drawCohortDisc(ctx, c.x, c.y, lead.row.cohort, lead.tint, isExit, MR);
+      else drawMirrorlyExchangeDisc(ctx, c.x, c.y, lead.row.exchangeRef, lead.tint, isExit, MR);
+      if (many) {
+        const label = c.items.length > 99 ? '99+' : String(c.items.length);
+        ctx.globalAlpha = 1;
+        ctx.font = "700 9px -apple-system,BlinkMacSystemFont,'Segoe UI','Trebuchet MS',Roboto,Ubuntu,sans-serif";
+        const bw = Math.max(13, ctx.measureText(label).width + 7);
+        const bx = c.x + MR * 0.55;
+        const by = c.y - MR * 0.95;
+        ctx.fillStyle = chartTheme.crosshairLabelBg;
+        ctx.beginPath();
+        if (ctx.roundRect) ctx.roundRect(bx, by - 6.5, bw, 13, 6.5);
+        else ctx.rect(bx, by - 6.5, bw, 13);
+        ctx.fill();
+        ctx.fillStyle = chartTheme.crosshairLabelText;
+        ctx.textAlign = 'center';
+        ctx.fillText(label, bx + bw / 2, by + 3);
       }
+      mirrorlyHits.push({ cx: c.x, cy: c.y, row: lead.row, kind: lead.kind, items: many ? c.items : null });
     }
     ctx.restore();
-  } else {
-    mirrorlyHits.length = 0;
   }
 
   if (ind.obwalls && tapeWallsSegments.length) {
@@ -1911,6 +2191,17 @@ function draw() {
   }
 
   ctx.restore();
+
+  if (overlayLegend.length) {
+    ctx.font = "600 10px -apple-system,BlinkMacSystemFont,'Segoe UI','Trebuchet MS',Roboto,Ubuntu,sans-serif";
+    ctx.textAlign = 'left';
+    let lx = pL + 6;
+    for (const [text, col] of overlayLegend) {
+      ctx.fillStyle = col;
+      ctx.fillText(text, lx, pT + 28);
+      lx += ctx.measureText(text).width + 10;
+    }
+  }
 
   if (lastP != null && lastP >= lo && lastP <= hi) {
     const y = toY(lastP);
@@ -2133,6 +2424,122 @@ function draw() {
       ctx.restore();
     }
 
+    if (s === 'rsi') {
+      const rsi = rsiOf(all);
+      const RSI_COL = '#c084fc';
+      const yv = (val) => dT + (1 - val / 100) * pH;
+      ctx.fillStyle = RSI_COL;
+      ctx.font = "600 9px -apple-system,BlinkMacSystemFont,'Segoe UI','Trebuchet MS',Roboto,Ubuntu,sans-serif";
+      ctx.textAlign = 'left';
+      ctx.fillText('RSI 14', pL + 3, py + 7);
+      const rAt = rsi[st + (xhI >= 0 ? xhI : shown.length - 1)];
+      if (Number.isFinite(rAt)) {
+        ctx.fillStyle = chartTheme.crosshairLabelText;
+        ctx.fillText(rAt.toFixed(1), pL + 40, py + 7);
+      }
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(pL, dT, xRight - pL, pH);
+      ctx.clip();
+      ctx.fillStyle = 'rgba(192, 132, 252, 0.07)';
+      ctx.fillRect(pL, yv(70), xRight - pL, yv(30) - yv(70));
+      ctx.strokeStyle = chartTheme.gridText;
+      ctx.globalAlpha = 0.5;
+      ctx.lineWidth = 0.5;
+      ctx.setLineDash([3, 3]);
+      for (const g of [70, 30]) {
+        ctx.beginPath();
+        ctx.moveTo(pL, yv(g));
+        ctx.lineTo(xRight, yv(g));
+        ctx.stroke();
+      }
+      ctx.setLineDash([]);
+      ctx.globalAlpha = 1;
+      ctx.strokeStyle = RSI_COL;
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      let pen = false;
+      for (let i = 0; i < shown.length; i++) {
+        const val = rsi[st + i];
+        if (!Number.isFinite(val)) {
+          pen = false;
+          continue;
+        }
+        if (pen) ctx.lineTo(toX(i), yv(val));
+        else ctx.moveTo(toX(i), yv(val));
+        pen = true;
+      }
+      ctx.stroke();
+      ctx.restore();
+      ctx.fillStyle = chartTheme.gridText;
+      ctx.font = "9px -apple-system,BlinkMacSystemFont,'Segoe UI','Trebuchet MS',Roboto,Ubuntu,sans-serif";
+      if (pH > 26) for (const g of [70, 30]) ctx.fillText(String(g), xRight + 3, yv(g) + 3);
+    }
+
+    if (s === 'hdnet') {
+      const net = getCohortNet(all);
+      // Positions are only tracked for about a week; before that the line would be a guess.
+      const from = Date.now() - COHORT_NET_DAYS * 86400000;
+      let i0 = 0;
+      while (i0 < shown.length - 1 && shown[i0].t + tf * 1000 < from) i0++;
+      let mx = 1;
+      for (let i = i0; i < shown.length; i++) mx = Math.max(mx, Math.abs(net.win[st + i]), Math.abs(net.lose[st + i]));
+      const half = pH / 2 - 2;
+      const yv = (val) => dT + pH / 2 - (val / mx) * half;
+      const at = st + (xhI >= i0 ? xhI : shown.length - 1);
+      ctx.font = "600 9px -apple-system,BlinkMacSystemFont,'Segoe UI','Trebuchet MS',Roboto,Ubuntu,sans-serif";
+      ctx.textAlign = 'left';
+      let lx = pL + 3;
+      for (const [text, col] of [
+        ['COHORT NET ≥$100K', chartTheme.gridText],
+        [`Winners ${fSignedN(net.win[at])}`, COHORT_WIN],
+        [`Losers ${fSignedN(net.lose[at])}`, COHORT_LOSE],
+      ]) {
+        ctx.fillStyle = col;
+        ctx.fillText(text, lx, py + 7);
+        lx += ctx.measureText(text).width + 10;
+      }
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(pL, dT, xRight - pL, pH);
+      ctx.clip();
+      ctx.strokeStyle = chartTheme.gridText;
+      ctx.globalAlpha = 0.55;
+      ctx.lineWidth = 0.5;
+      ctx.beginPath();
+      ctx.moveTo(pL, yv(0));
+      ctx.lineTo(xRight, yv(0));
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+      ctx.lineWidth = 1.4;
+      ctx.lineJoin = 'round';
+      for (const [vals, col] of [
+        [net.lose, COHORT_LOSE],
+        [net.win, COHORT_WIN],
+      ]) {
+        ctx.strokeStyle = col;
+        ctx.beginPath();
+        for (let i = i0; i < shown.length; i++) {
+          const y = yv(vals[st + i]);
+          if (i === i0) ctx.moveTo(toX(i), y);
+          else {
+            // A position opens or closes at once: step, do not slope.
+            ctx.lineTo(toX(i), yv(vals[st + i - 1]));
+            ctx.lineTo(toX(i), y);
+          }
+        }
+        ctx.stroke();
+      }
+      ctx.restore();
+      ctx.fillStyle = chartTheme.gridText;
+      ctx.font = "9px -apple-system,BlinkMacSystemFont,'Segoe UI','Trebuchet MS',Roboto,Ubuntu,sans-serif";
+      ctx.textAlign = 'left';
+      if (pH > 26) {
+        ctx.fillText(fSignedN(mx), xRight + 3, dT + 8);
+        ctx.fillText(fSignedN(-mx), xRight + 3, dT + pH - 1);
+      }
+    }
+
     py += rowH + gap;
     if (idx < subs.length - 1) panelDividersY.push(py - gap / 2);
   }
@@ -2146,7 +2553,7 @@ function draw() {
     panelDividers: panelDividersY,
     indBody,
     subsLen: subs.length,
-    plot: { all, st, cw, shift: plotShiftX, hi, pRn },
+    plot: { all, st, cw, shift: plotShiftX, hi, pRn, yOf: toY, pOf: toP },
     oiPanel: oiPanelHud,
   };
 
@@ -2164,7 +2571,7 @@ function draw() {
       ctx.stroke();
       const poh = lastLayout.priceOhlcH;
       if (mouseY <= pT + poh) {
-        const pr = hi - ((mouseY - pT) / poh) * pRn;
+        const pr = toP(mouseY);
         ctx.fillStyle = chartTheme.crosshairLabelBg;
         ctx.fillRect(xRight, mouseY - 7, pR, 14);
         ctx.fillStyle = chartTheme.crosshairLabelText;
@@ -2199,7 +2606,8 @@ function draw() {
     const ci = Math.floor((mouseX - pL - plotShiftX) / cw);
     if (ci >= 0 && ci < shown.length) {
       const d = new Date(shown[ci].t);
-      const tl = tf >= 900 ? `${d.getMonth() + 1}/${d.getDate()} ${fmtHM(d)}` : fmtHM(d);
+      const dayTxt = `${d.getMonth() + 1}/${d.getDate()}`;
+      const tl = tf >= 86400 ? `${dayTxt}/${String(d.getFullYear()).slice(2)}` : tf >= 900 ? `${dayTxt} ${fmtHM(d)}` : fmtHM(d);
       ctx.font = "10px -apple-system,BlinkMacSystemFont,'Segoe UI','Trebuchet MS',Roboto,Ubuntu,sans-serif";
       const tw2 = ctx.measureText(tl).width + 6;
       ctx.fillStyle = chartTheme.crosshairLabelBg;
@@ -2383,6 +2791,7 @@ function saveUiConfig() {
       targetVis,
       ohlcFrac,
       priceYZoom,
+      logScale,
       panelFracs: [...panelFracs],
       tSort,
       kind,
@@ -2448,11 +2857,12 @@ function loadUiConfig() {
       c.priceYZoom <= PRICE_Y_ZOOM_MAX
     )
       priceYZoom = c.priceYZoom;
+    logScale = c.logScale === true;
     if (Array.isArray(c.panelFracs)) {
       const ok = c.panelFracs.filter((n) => typeof n === 'number' && n > 0 && Number.isFinite(n));
       if (ok.length > 0) panelFracs = ok;
     }
-    if (c.tSort === 'list' || c.tSort === 'vol' || c.tSort === 'chg' || c.tSort === 'alpha') tSort = c.tSort;
+    if (['list', 'vol', 'chg', 'alpha', 'hd'].includes(c.tSort)) tSort = c.tSort;
     if (c.kind === '@crypto' || c.kind === '@stocks') kind = c.kind;
     if (typeof c.tF === 'string' && c.tF.length <= 160) tF = c.tF;
     if (ind.split) {
@@ -2485,7 +2895,20 @@ function syncToolbarFromState() {
     document.title = DOC_TITLE_PAIR($pl.textContent);
   }
   syncVisLabel();
+  syncLogBtn();
 }
+function syncLogBtn() {
+  const b = $('log-btn');
+  if (!b) return;
+  b.classList.toggle('on', logScale);
+  b.setAttribute('aria-pressed', logScale ? 'true' : 'false');
+}
+$('log-btn')?.addEventListener('click', () => {
+  logScale = !logScale;
+  syncLogBtn();
+  scheduleSaveUiConfig();
+  scheduleRedraw();
+});
 async function fetchT() {
   try {
     const r = await fetch('/api/tickers', { cache: 'no-store' });
@@ -2505,6 +2928,8 @@ function orderedFl(list) {
   if (tSort === 'alpha') a.sort((x, y) => symName(x.symbol).localeCompare(symName(y.symbol)));
   else if (tSort === 'chg')
     a.sort((x, y) => parseFloat(y.priceChangePercent) - parseFloat(x.priceChangePercent));
+  // Biggest disagreement between the cohorts first, whichever way round it is.
+  else if (tSort === 'hd') a.sort((x, y) => Math.abs(hdSplit(y.symbol)) - Math.abs(hdSplit(x.symbol)));
   else a.sort((x, y) => parseFloat(y.quoteVolume) - parseFloat(x.quoteVolume));
   if (tDir < 0) a.reverse();
   return a;
@@ -2563,19 +2988,53 @@ function makeRow(symbol) {
   grip.textContent = '⠿';
   grip.setAttribute('aria-hidden', 'true');
   row.append(grip, fav);
-  const [name, price, chg] = ['ti-sym', 'ti-price', 'ti-ch'].map((c) => {
+  const [name, price, abs, chg] = ['ti-sym', 'ti-price', 'ti-abs', 'ti-ch'].map((c) => {
     const s = document.createElement('span');
     s.className = c;
     row.append(s);
     return s;
   });
-  name.textContent = symName(symbol);
+  const logo = document.createElement('span');
+  logo.className = 'ti-logo';
+  logo.textContent = symName(symbol).replace(/^1000/, '').slice(0, 1);
+  logo.style.setProperty('--h', String(hueOf(symName(symbol))));
+  const img = new Image();
+  img.alt = '';
+  img.loading = 'lazy';
+  img.decoding = 'async';
+  img.referrerPolicy = 'no-referrer';
+  // Hyperliquid's coin art; a coin it does not have keeps the letter.
+  // Kept in the row (invisible) so the browser only fetches it when the row scrolls near the screen.
+  img.addEventListener('load', () => logo.classList.add('has-img'));
+  logo.append(img);
+  img.src = `https://app.hyperliquid.xyz/coins/${encodeURIComponent(isStock(symbol) ? symbol : symName(symbol).replace(/^1000/, 'k'))}.svg`;
+  const label = document.createElement('span');
+  label.className = 'ti-name';
+  label.textContent = symName(symbol);
+  name.append(logo, label);
   if (isStock(symbol)) {
     const tag = document.createElement('small');
     tag.textContent = symDex(symbol);
     name.append(tag);
   }
-  return { row, price, chg, fav };
+  const hd = document.createElement('i');
+  hd.className = 'ti-hd';
+  hd.hidden = true;
+  name.append(hd);
+  return { row, price, abs, chg, fav, hd };
+}
+
+function hueOf(str) {
+  let h = 0;
+  for (let i = 0; i < str.length; i++) h = (h * 31 + str.charCodeAt(i)) | 0;
+  return Math.abs(h) % 360;
+}
+
+/** Signed price change with the precision the price itself is shown at. */
+function fmtAbsChg(d, price) {
+  const a = Math.abs(d);
+  const txt = price >= 1000 ? a.toFixed(2) : price >= 1 ? a.toFixed(price >= 100 ? 2 : 3) : a.toPrecision(2);
+  return `${d < 0 ? '−' : '+'}${txt}`;
 }
 
 function makeSection(key) {
@@ -2645,6 +3104,21 @@ function renT(force = false) {
     // The open symbol's price comes from the live feed, which is fresher than this snapshot.
     if (t.symbol !== sym || lastP == null) setText(el.price, fP(parseFloat(t.lastPrice)));
     setText(el.chg, fmtChg(ch));
+    const last = t.symbol === sym && lastP != null ? Number(lastP) : parseFloat(t.lastPrice);
+    setText(el.abs, Number.isFinite(ch) && last > 0 ? fmtAbsChg(last - last / (1 + ch / 100), last) : '');
+    // Cohort badge: winners and losers of $100K+ wallets on opposite sides of this market.
+    const net = cohortsOn() ? hdNet[t.symbol] : null;
+    const split = net && net[0] && net[1] && Math.sign(net[0]) !== Math.sign(net[1]) ? Math.sign(net[0]) : 0;
+    const hdKey = net ? `${split}|${net[0]}|${net[1]}` : '';
+    if (el.hdKey !== hdKey) {
+      el.hdKey = hdKey;
+      el.hd.hidden = !split;
+      el.hd.dataset.dir = split > 0 ? 'up' : 'down';
+      el.hd.textContent = split > 0 ? '▲' : '▼';
+      el.hd.title = net
+        ? `Hyperdash cohorts, positions of $100K+: winners net ${fSignedN(net[0])}, losers net ${fSignedN(net[1])}`
+        : '';
+    }
     const on = starred.has(t.symbol);
     const label = `${on ? 'Remove' : 'Add'} ${symText(t.symbol)} ${on ? 'from' : 'to'} ${star?.name ?? 'Watchlist'}`;
     if (el.label !== label) {
@@ -2654,7 +3128,7 @@ function renT(force = false) {
       el.fav.title = label;
     }
     const col = ch >= 0 ? 'var(--green)' : 'var(--red)';
-    if (el.col !== col) el.chg.style.color = el.col = col;
+    if (el.col !== col) el.chg.style.color = el.abs.style.color = el.col = col;
     el.row.classList.toggle('active', t.symbol === sym);
     el.row.tabIndex = t.symbol === sym ? 0 : -1;
   }
@@ -3228,14 +3702,94 @@ window.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') closeLayersMenu();
 });
 
+const TF_NAMES = { 60: '1m', 300: '5m', 900: '15m', 3600: '1h', 14400: '4h', 86400: '1D' };
+const IND_NAMES = {
+  netlongs: 'Net longs',
+  netshorts: 'Net shorts',
+  oi: 'Open interest',
+  osc: 'PCT osc',
+  sniper: 'Sniper',
+  rev: 'Rev screener',
+  vrng: 'R% vol sniper',
+  volume: 'Volume',
+  ema: 'EMA 20/50/200',
+  vwap: 'VWAP',
+  rsi: 'RSI 14',
+  vprofile: 'Volume profile',
+  headlines: 'Headlines',
+  mirrorly: 'Mirrorly',
+  hdprofit: 'HD winners',
+  hdloss: 'HD losers',
+  hdnet: 'HD cohort net',
+  obwalls: 'OB walls',
+  split: 'Split by venue',
+};
+
+/**
+ * The chart as an image, with what the page shows around it written on top: market, timeframe,
+ * price and 24h change, the last bar, the time, and the indicators that are on.
+ */
+function chartImageBlob() {
+  const scale = cv.width / W;
+  const headH = 46;
+  const out = document.createElement('canvas');
+  out.width = cv.width;
+  out.height = cv.height + Math.round(headH * scale);
+  const c = out.getContext('2d');
+  c.fillStyle = chartTheme.bg;
+  c.fillRect(0, 0, out.width, out.height);
+  c.drawImage(cv, 0, Math.round(headH * scale));
+  c.scale(scale, scale);
+  const ink = chartTheme.crosshairLabelText;
+  const t = tickers.find((x) => x.symbol === sym);
+  const price = lastP ?? (t ? parseFloat(t.lastPrice) : null);
+  const ch = t ? parseFloat(t.priceChangePercent) : NaN;
+  c.textBaseline = 'alphabetic';
+  c.textAlign = 'left';
+  let x = 10;
+  const put = (text, font, col, gapAfter = 10) => {
+    c.font = font;
+    c.fillStyle = col;
+    c.fillText(text, x, 19);
+    x += c.measureText(text).width + gapAfter;
+  };
+  put(symPair(sym), `700 15px -apple-system,BlinkMacSystemFont,'Segoe UI','Trebuchet MS',Roboto,Ubuntu,sans-serif`, ink);
+  put(TF_NAMES[tf] ?? '', `600 13px -apple-system,BlinkMacSystemFont,'Segoe UI','Trebuchet MS',Roboto,Ubuntu,sans-serif`, chartTheme.gridText, 14);
+  if (price != null) put(fP(Number(price)), `700 15px -apple-system,BlinkMacSystemFont,'Segoe UI','Trebuchet MS',Roboto,Ubuntu,sans-serif`, ink);
+  if (Number.isFinite(ch)) put(`${fmtChg(ch)} 24h`, `600 13px -apple-system,BlinkMacSystemFont,'Segoe UI','Trebuchet MS',Roboto,Ubuntu,sans-serif`, ch >= 0 ? chartTheme.bull : chartTheme.bear, 14);
+  const all = displayAllFromExt(ext1mSeries());
+  const b = all[all.length - 1];
+  if (b && x < W - 520) put(`O ${fP(b.o)}  H ${fP(b.h)}  L ${fP(b.l)}  C ${fP(b.c)}`, `12px -apple-system,BlinkMacSystemFont,'Segoe UI','Trebuchet MS',Roboto,Ubuntu,sans-serif`, chartTheme.gridText);
+  c.textAlign = 'right';
+  c.font = `600 13px -apple-system,BlinkMacSystemFont,'Segoe UI','Trebuchet MS',Roboto,Ubuntu,sans-serif`;
+  c.fillStyle = ink;
+  c.fillText('heat.rip', W - 10, 19);
+  c.font = `11px -apple-system,BlinkMacSystemFont,'Segoe UI','Trebuchet MS',Roboto,Ubuntu,sans-serif`;
+  c.fillStyle = chartTheme.gridText;
+  const d = new Date();
+  const p2 = (n) => String(n).padStart(2, '0');
+  c.fillText(`${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())} ${fmtHM(d)}`, W - 10, 37);
+  const stampW = c.measureText('0000-00-00 00:00').width + 24;
+  c.textAlign = 'left';
+  let line = Object.keys(IND_NAMES)
+    .filter((k) => ind[k] && (k !== 'hdnet' || hyperdashBook.length))
+    .map((k) => IND_NAMES[k])
+    .join(' · ');
+  if (logScale) line += `${line ? ' · ' : ''}log scale`;
+  while (line && c.measureText(line).width > W - 20 - stampW) line = line.slice(0, -2).trimEnd() + '…';
+  c.fillText(line, 10, 37);
+  return new Promise((resolve, reject) => {
+    out.toBlob((blob) => (blob ? resolve(blob) : reject(new Error('toBlob'))), 'image/png', 1);
+  });
+}
+
 const CHART_COPY_TITLE = 'Copy chart as PNG to clipboard';
 const $chartCopy = $('chart-copy');
 $chartCopy?.addEventListener('click', async () => {
   let blob;
   try {
-    blob = await new Promise((resolve, reject) => {
-      cv.toBlob((b) => (b ? resolve(b) : reject(new Error('toBlob'))), 'image/png', 1);
-    });
+    draw(); // without the crosshair of the pointer that is on the button
+    blob = await chartImageBlob();
   } catch (e) {
     console.error(e);
     toast('Could not create the image');
@@ -3276,7 +3830,8 @@ $chartCopy?.addEventListener('click', async () => {
 
 const $chartDownload = $('chart-download');
 $chartDownload?.addEventListener('click', () => {
-  cv.toBlob((blob) => {
+  draw();
+  chartImageBlob().catch(() => null).then((blob) => {
     if (!blob) {
       $chartDownload.title = 'Could not create PNG';
       setTimeout(() => { $chartDownload.title = 'Download chart as PNG'; }, 2200);
@@ -3292,7 +3847,7 @@ $chartDownload?.addEventListener('click', () => {
     a.click();
     a.remove();
     setTimeout(() => URL.revokeObjectURL(a.href), 4000);
-  }, 'image/png', 1);
+  });
 });
 
 (async () => {
@@ -3335,6 +3890,10 @@ $chartDownload?.addEventListener('click', () => {
   if (ind.headlines) void fetchNews(ind.headlines);
   if (ind.mirrorly) void refreshMirrorly();
   void refreshHyperdash();
+  void refreshHdNet();
+  setInterval(() => {
+    if (document.visibilityState === 'visible') void refreshHdNet();
+  }, 150_000);
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState !== 'visible') return;
     void fetchT();

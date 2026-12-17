@@ -9,7 +9,7 @@ const INFO = 'https://api.hyperliquid.xyz/info';
 const WS_URL = 'wss://api.hyperliquid.xyz/ws';
 const UNIVERSE_TTL_MS = 10 * 60_000;
 const MIN = 60_000;
-const INTERVAL: Record<number, string> = { 1: '1m', 5: '5m', 15: '15m', 60: '1h' };
+const INTERVAL: Record<number, string> = { 1: '1m', 5: '5m', 15: '15m', 60: '1h', 240: '4h' };
 
 export interface HlMarket { coin: string; dex: string; price: number; prevDay: number; volume: number; }
 

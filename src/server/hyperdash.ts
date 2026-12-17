@@ -17,7 +17,8 @@ import { fileURLToPath } from 'url';
 import { assetKey, chartAssetKey } from './mirrorly.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const DATA_PATH = path.join(__dirname, '../../data/hyperdash.json');
+/** DATA_DIR points at a mounted volume in production, so state survives deploys. */
+const DATA_PATH = path.join(process.env.DATA_DIR || path.join(__dirname, '../../data'), 'hyperdash.json');
 
 const GRAPHQL = process.env.HYPERDASH_GRAPHQL_URL ?? 'https://api.hyperdash.com/graphql';
 const HL_INFO = 'https://api.hyperliquid.xyz/info';
@@ -529,6 +530,37 @@ export function getHyperdashForChartSymbol(chartSymbol: string): HyperdashPositi
     out.push(p);
   }
   return out.sort((a, b) => (b.openedMs ?? 0) - (a.openedMs ?? 0));
+}
+
+export type HyperdashBookRow = { cohort: HyperdashCohort; side: 'long' | 'short'; notional: number; openedMs: number | null; closedMs: number | null };
+
+/** Every tracked position of one market, dated or not: enough to chart each cohort's net exposure. */
+export function getHyperdashBook(chartSymbol: string): HyperdashBookRow[] {
+  const want = chartAssetKey(chartSymbol);
+  const out: HyperdashBookRow[] = [];
+  for (const p of store.values())
+    if (assetKey(p.coin) === want)
+      out.push({ cohort: p.cohort, side: p.side, notional: p.notional, openedMs: p.openedMs, closedMs: p.closedMs });
+  return out;
+}
+
+/**
+ * Net open exposure (longs minus shorts, USD) of each cohort per asset: [winners, losers].
+ * Reading it keeps the cohort poll awake, but queues no Hyperliquid look-ups.
+ */
+export function getHyperdashNetByAsset(): Map<string, [number, number]> {
+  const out = new Map<string, [number, number]>();
+  if (process.env.HYPERDASH_DISABLE === '1') return out;
+  lastDemandMs = Date.now();
+  void pollWhileWatched();
+  for (const p of store.values()) {
+    if (p.closedMs != null) continue;
+    const k = assetKey(p.coin);
+    let v = out.get(k);
+    if (!v) out.set(k, (v = [0, 0]));
+    v[p.cohort === 'very_profitable' ? 0 : 1] += p.side === 'long' ? p.notional : -p.notional;
+  }
+  return out;
 }
 
 export function hyperdashStatus() {

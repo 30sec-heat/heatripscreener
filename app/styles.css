@@ -1533,6 +1533,10 @@ html[data-theme='light'] .mirrorly-tip-card {
   visibility: visible;
 }
 
+.invisible {
+  visibility: hidden;
+}
+
 .fixed {
   position: fixed;
 }
@@ -2871,6 +2875,272 @@ html:not([data-theme='light']) #dsel .ds-dot:hover {
   #mtabs button {
     min-height: 38px;
   }
+}
+
+/* ---------- Watchlist columns: logo + symbol, last, change, change % ---------- */
+
+.ti-head {
+  display: none;
+}
+
+.ti-row .ti-sym {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  white-space: nowrap;
+  -webkit-hyphens: none;
+          hyphens: none;
+}
+
+.ti-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ti-sym small {
+  margin-left: 0;
+}
+
+.ti-logo {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  overflow: hidden;
+  border-radius: 50%;
+  background: hsl(var(--h, 210) 42% 34%);
+  color: #fff;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+  position: relative;
+}
+
+.ti-logo img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+}
+
+.ti-logo.has-img {
+  background: transparent;
+  color: transparent;
+}
+
+.ti-logo.has-img img {
+  opacity: 1;
+}
+
+.ti-abs {
+  display: none;
+}
+
+/* Winners and losers of the Hyperdash cohorts are on opposite sides of this market. */
+
+.ti-hd {
+  flex: none;
+  font-size: 9px;
+  font-style: normal;
+  line-height: 1;
+}
+
+.ti-hd[data-dir='up'] {
+  color: #e6b422;
+}
+
+.ti-hd[data-dir='down'] {
+  color: #a78bfa;
+}
+
+@media (min-width: 768px) and (min-height: 501px) {
+  .sidebar-card {
+    width: 19rem;
+    min-width: 19rem;
+  }
+
+  .ti-head,
+  .ti-row {
+    gap: 6px;
+  }
+
+  .ti-head {
+    display: flex;
+    align-items: center;
+    padding: 3px 8px 3px calc(8px + 1.5rem + 6px);
+    border-bottom: 1px solid var(--border);
+    color: var(--muted);
+    font-size: 0.72rem;
+  }
+
+  .ti-h-sym {
+    flex: 1;
+  }
+
+  .ti-head .ti-price,
+  .ti-head .ti-abs,
+  .ti-head .ti-ch {
+    flex: none;
+    text-align: right;
+    font: inherit;
+    color: inherit;
+  }
+
+  .ti-row .ti-price,
+  .ti-head .ti-price {
+    width: 4.6rem;
+    min-width: 4.6rem;
+  }
+
+  .ti-row .ti-ch,
+  .ti-head .ti-ch {
+    width: 3.6rem;
+    min-width: 3.6rem;
+  }
+
+  .ti-row .ti-ch {
+    font-weight: 500;
+  }
+}
+
+@media (min-width: 1280px) and (min-height: 501px) {
+  .sidebar-card {
+    width: 23rem;
+    min-width: 23rem;
+  }
+
+  .ti-abs {
+    display: block;
+    flex: none;
+    width: 4rem;
+    min-width: 4rem;
+    text-align: right;
+  }
+
+  .ti-row .ti-abs {
+    align-self: center;
+    font-size: 0.82rem;
+    line-height: 1.3;
+  }
+}
+
+@media (max-width: 767px) {
+  .ti-logo {
+    width: 24px;
+    height: 24px;
+    font-size: 12px;
+  }
+
+  .ti-row .ti-sym {
+    gap: 9px;
+  }
+}
+
+/* ---------- Log scale switch, in the corner under the price axis ---------- */
+
+#log-btn {
+  position: absolute;
+  right: 3px;
+  bottom: 1px;
+  z-index: 3;
+  height: 16px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--faint);
+  font-size: 10px;
+  line-height: 16px;
+  cursor: pointer;
+}
+
+@media (max-width: 767px), (max-height: 500px) {
+  #log-btn {
+    height: 22px;
+    padding: 0 10px;
+    font-size: 12px;
+    line-height: 22px;
+  }
+}
+
+#log-btn:hover {
+  color: var(--text);
+}
+
+#log-btn.on {
+  background: var(--bg-hover);
+  color: var(--accent);
+  font-weight: 700;
+}
+
+/* ---------- Fib level picker, merged-marker list ---------- */
+
+.fib-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 2px 8px;
+  margin: 4px 0 8px;
+}
+
+.dlg textarea {
+  width: 100%;
+}
+
+.mirrorly-tip-list {
+  display: flex;
+  flex-direction: column;
+  max-height: 300px;
+  margin: 6px 0 0;
+  padding-right: 4px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.mirrorly-tip-item {
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 8px;
+  padding: 4px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.mirrorly-tip-item:hover {
+  background: var(--bg-hover);
+}
+
+.mirrorly-tip-item-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mirrorly-tip-item-usd {
+  min-width: 3.6rem;
+  text-align: right;
+  font-weight: 600;
+}
+
+.mirrorly-tip-dot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  font-size: 9px;
+  font-weight: 800;
 }
 
 @media (prefers-reduced-motion: reduce) {

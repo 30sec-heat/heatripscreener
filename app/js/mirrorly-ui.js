@@ -236,6 +236,7 @@ export function pickMirrorlyHit(mx, my, hits) {
 
 export function mirrorlyHitKey(h) {
   if (!h?.row) return '';
+  if (h.items) return 'c:' + h.items.map((m) => `${m.row.positionId || ''}${m.kind}`).join(',');
   return `${h.row.positionId || ''}:${h.kind}`;
 }
 
@@ -376,6 +377,77 @@ export function showMirrorlyTip(row, kind, clientX, clientY) {
   top = Math.max(pad, Math.min(top, window.innerHeight - 280));
   tip.style.left = `${left}px`;
   tip.style.top = `${top}px`;
+}
+
+function placeTip(tip, clientX, clientY, height) {
+  const pad = 12;
+  const tw = 340;
+  const left = Math.max(pad, Math.min(clientX + 16, window.innerWidth - tw - pad));
+  const top = Math.max(pad, Math.min(clientY + 16, window.innerHeight - height));
+  tip.style.left = `${left}px`;
+  tip.style.top = `${top}px`;
+}
+
+/** Several markers merged into one disc: list them, largest first; a row opens that marker's own tip. */
+export function showClusterTip(items, clientX, clientY) {
+  const tip = mirrorlyTipEl();
+  if (!tip) return;
+  tip.hidden = false;
+  const card = document.createElement('div');
+  card.className = 'mirrorly-tip-card';
+  const mark = document.createElement('div');
+  mark.className = 'mirrorly-tip-mark';
+  let long = 0;
+  let short = 0;
+  for (const m of items) {
+    const usd = Number(m.row.notionalUsd) || 0;
+    if (m.kind !== 'entry') continue;
+    if (m.row.side === 'short') short += usd;
+    else long += usd;
+  }
+  mark.textContent = `${items.length} markers here · entries: ${mirrorlyFmtUsd(long)} long, ${mirrorlyFmtUsd(short)} short`;
+  const list = document.createElement('div');
+  list.className = 'mirrorly-tip-list';
+  const sorted = [...items].sort((a, b) => (Number(b.row.notionalUsd) || 0) - (Number(a.row.notionalUsd) || 0));
+  for (const m of sorted.slice(0, 40)) {
+    const row = m.row;
+    const cohort = row.source === 'hyperdash' ? cohortLook(row.cohort) : null;
+    const brand = cohort ? { bg: cohort.bg, fg: cohort.fg } : mirrorlyExchangeBrand(row.exchangeRef);
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'mirrorly-tip-item';
+    const dot = document.createElement('span');
+    dot.className = 'mirrorly-tip-dot';
+    dot.style.background = brand.bg;
+    dot.style.color = brand.fg;
+    dot.textContent = cohort ? cohort.glyph : mirrorlyExAbbrev(row.exchangeRef).slice(0, 2);
+    const name = document.createElement('span');
+    name.className = 'mirrorly-tip-item-name';
+    name.textContent = row.name || 'Trader';
+    const what = document.createElement('span');
+    const shortSide = row.side === 'short';
+    what.className = shortSide ? 'mirrorly-tip-pnl-neg' : 'mirrorly-tip-pnl-pos';
+    what.textContent = `${shortSide ? 'Short' : 'Long'} ${m.kind === 'exit' ? 'exit' : 'entry'}`;
+    const usd = document.createElement('span');
+    usd.className = 'mirrorly-tip-item-usd';
+    usd.textContent = mirrorlyFmtUsd(row.notionalUsd ?? row.positionSize);
+    b.append(dot, name, what, usd);
+    b.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const r = tip.getBoundingClientRect();
+      showMirrorlyTip(row, m.kind, r.left - 16, r.top - 16);
+    });
+    list.append(b);
+  }
+  card.append(mark, list);
+  if (sorted.length > 40) {
+    const more = document.createElement('div');
+    more.className = 'mirrorly-tip-mark';
+    more.textContent = `and ${sorted.length - 40} smaller ones. Zoom in to separate them.`;
+    card.append(more);
+  }
+  tip.replaceChildren(card);
+  placeTip(tip, clientX, clientY, Math.min(420, 70 + Math.min(sorted.length, 40) * 30));
 }
 
 export function hideMirrorlyTip() {

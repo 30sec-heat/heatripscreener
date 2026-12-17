@@ -1,6 +1,6 @@
 /**
- * Chart drawing tools: trend line, ray, arrow, horizontal / vertical line, rectangle, fib retracement,
- * measure, brush and text. Drawings are stored as time + price so they stay on the candles across
+ * Chart drawing tools: trend line, ray, arrow, horizontal / vertical line, rectangle, parallel channel,
+ * fib retracement, long / short position, measure, brush and text. Drawings are stored as time + price so they stay on the candles across
  * pans, zooms and timeframes, and are saved per market in this browser.
  */
 import { chartTheme } from './chart-theme.js';
@@ -11,9 +11,13 @@ const PREFS_KEY = 'heatrip-drawings-prefs-v1';
 /** '' = the theme's ink colour (light on dark, dark on light). */
 const COLORS = ['#308dff', '#f0b90b', '#0ecb81', '#f6465d', '#b886f9', ''];
 const WIDTHS = [1.6, 2.6, 4];
-const FIB_LEVELS = [0, 0.5, 1];
-/** Anchor points each tool needs; brush is freehand. */
-const POINTS = { line: 2, ray: 2, arrow: 2, rect: 2, fib: 2, measure: 2, hline: 1, vline: 1, text: 1 };
+/** Levels of a fib that has none of its own, and the ones offered in its settings. */
+const FIB_DEFAULT = [0, 0.5, 1];
+const FIB_CHOICES = [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1, 1.272, 1.618, 2, 2.618];
+const UP = '#089981';
+const DOWN = '#f23645';
+/** Points placed by hand for each tool (a channel and a position get a third one added); brush is freehand. */
+const POINTS = { line: 2, ray: 2, arrow: 2, rect: 2, channel: 2, fib: 2, pos: 2, measure: 2, hline: 1, vline: 1, text: 1 };
 const MONO = "-apple-system,BlinkMacSystemFont,'Segoe UI','Trebuchet MS',Roboto,Ubuntu,sans-serif";
 
 const TOOLS = [
@@ -24,13 +28,18 @@ const TOOLS = [
   ['hline', 'Horizontal line', '<path d="M3 12h18"/><circle cx="12" cy="12" r="2"/>'],
   ['vline', 'Vertical line', '<path d="M12 3v18"/><circle cx="12" cy="12" r="2"/>'],
   ['rect', 'Rectangle', '<rect x="4" y="6" width="16" height="12" rx="1"/>'],
+  ['channel', 'Parallel channel', '<path d="M4 15L16 4M8 20L20 9"/><circle cx="4" cy="15" r="1.6"/><circle cx="20" cy="9" r="1.6"/>'],
   ['fib', 'Fib retracement', '<path d="M4 5h16M4 10h16M4 14h16M4 19h16"/>'],
+  ['pos', 'Long / short position: drag from entry to target', '<path d="M4 12h16"/><rect x="4" y="4" width="16" height="8" rx="1"/><path d="M4 12v6h16v-6" stroke-dasharray="2 2.5"/>'],
   ['measure', 'Measure price and time', '<path d="M4 16L16 4l4 4L8 20z"/><path d="M9 11l2 2M12 8l2 2M6 14l2 2"/>'],
   ['brush', 'Brush', '<path d="M4 20l1-4L16 5l3 3L8 19z"/><path d="M14 7l3 3"/>'],
   ['text', 'Text', '<path d="M5 6V4h14v2M12 4v16M9 20h6"/>'],
 ];
 const ICON_MAGNET = '<path d="M5 4v8a7 7 0 0 0 14 0V4h-4v8a3 3 0 0 1-6 0V4z"/><path d="M5 8h4M15 8h4"/>';
 const ICON_UNDO = '<path d="M8 8L4 12l4 4"/><path d="M4 12h11a5 5 0 0 1 0 10h-3"/>';
+const ICON_SHARE = '<path d="M12 15V3M8 7l4-4 4 4"/><path d="M5 12v7a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-7"/>';
+const ICON_BELL = '<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/>';
+const ICON_LEVELS = '<path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/>';
 const ICON_TRASH = '<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"/>';
 const svg = (inner, size = 20) =>
   `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${inner}</svg>`;
@@ -43,6 +52,8 @@ let tool = 'cursor';
 let color = COLORS[0];
 let width = WIDTHS[0];
 let magnet = false;
+/** Levels given to the next fib drawn. */
+let fibLevels = [...FIB_DEFAULT];
 let sel = null;
 /** Drawing being placed: `{ type, a, b, x0, y0, x1, y1, phase }` or `{ type: 'brush', raw }`. */
 let create = null;
@@ -59,6 +70,7 @@ let textDone = null;
 const clean = (d) => {
   const o = { id: d.id, type: d.type, pts: d.pts, color: d.color, w: d.w };
   if (d.text != null) o.text = d.text;
+  if (Array.isArray(d.levels)) o.levels = d.levels;
   return o;
 };
 const snapshot = () => JSON.stringify(items.map(clean));
@@ -77,6 +89,8 @@ function loadStore() {
     if (COLORS.includes(p.color)) color = p.color;
     if (WIDTHS.includes(p.width)) width = p.width;
     magnet = !!p.magnet;
+    const lv = Array.isArray(p.fibLevels) ? p.fibLevels.filter((x) => FIB_CHOICES.includes(x)) : [];
+    if (lv.length >= 2) fibLevels = lv;
   } catch {
     /* defaults */
   }
@@ -95,14 +109,19 @@ function save() {
 
 function savePrefs() {
   try {
-    localStorage.setItem(PREFS_KEY, JSON.stringify({ color, width, magnet }));
+    localStorage.setItem(PREFS_KEY, JSON.stringify({ color, width, magnet, fibLevels }));
   } catch {
     /* not essential */
   }
 }
 
+const NEEDS_3 = { channel: 1, pos: 1 };
 const validItem = (d) =>
-  d && typeof d.type === 'string' && Array.isArray(d.pts) && d.pts.length && d.pts.every((p) => Number.isFinite(p?.t));
+  d &&
+  typeof d.type === 'string' &&
+  Array.isArray(d.pts) &&
+  d.pts.length >= (NEEDS_3[d.type] ? 3 : 1) &&
+  d.pts.every((p) => Number.isFinite(p?.t));
 
 /** Load the current market's drawings when the market changes. */
 function sync() {
@@ -139,16 +158,16 @@ function undo() {
 /* ---------- coordinates ---------- */
 
 function toData(x, y, forcePrice = true) {
-  const { plot, ohlcTop, ohlcBottom, pL } = host.layout();
+  const { plot, ohlcBottom, pL } = host.layout();
   const f = (x - pL - plot.shift) / plot.cw - 0.5 + plot.st;
   const i = Math.max(0, Math.min(plot.all.length - 1, Math.floor(f)));
   const t = plot.all[i].t + (f - i) * host.tf() * 1000;
-  if (forcePrice || y <= ohlcBottom) return { t, p: plot.hi - ((y - ohlcTop) / (ohlcBottom - ohlcTop)) * plot.pRn };
+  if (forcePrice || y <= ohlcBottom) return { t, p: plot.pOf(y) };
   return { t, fy: y / host.size().H };
 }
 
 function toXY({ t, p, fy }) {
-  const { plot, ohlcTop, ohlcBottom, pL } = host.layout();
+  const { plot, pL } = host.layout();
   let lo = 0;
   let hi = plot.all.length - 1;
   while (lo < hi) {
@@ -159,7 +178,7 @@ function toXY({ t, p, fy }) {
   const f = lo + (t - plot.all[lo].t) / (host.tf() * 1000);
   return {
     x: pL + (f - plot.st + 0.5) * plot.cw + plot.shift,
-    y: p == null ? fy * host.size().H : ohlcTop + ((plot.hi - p) / plot.pRn) * (ohlcBottom - ohlcTop),
+    y: p == null ? fy * host.size().H : plot.yOf(p),
   };
 }
 
@@ -176,7 +195,7 @@ function anchor(mx, my) {
       let best = 14;
       let by = null;
       for (const v of [bar.o, bar.h, bar.l, bar.c]) {
-        const vy = L.ohlcTop + ((plot.hi - v) / plot.pRn) * (L.ohlcBottom - L.ohlcTop);
+        const vy = plot.yOf(v);
         const d = Math.abs(vy - y);
         if (d < best) {
           best = d;
@@ -218,6 +237,33 @@ function fibSpan(px, L) {
   return { x0, x1 };
 }
 
+const levelsOf = (d) => (Array.isArray(d.levels) && d.levels.length >= 2 ? d.levels : FIB_DEFAULT);
+
+/** Top and bottom of a fib on screen, extensions included. */
+function fibYs(d, px) {
+  const ys = levelsOf(d).map((lv) => px[1].y + (px[0].y - px[1].y) * lv);
+  return { y0: Math.min(...ys), y1: Math.max(...ys) };
+}
+
+/** Channel: the second line is the first one moved down by `off` pixels (set by the third point). */
+function channelOff(px) {
+  const [a, b, c] = px;
+  if (!c) return -50;
+  const dx = b.x - a.x;
+  return c.y - (Math.abs(dx) < 0.5 ? a.y : a.y + ((c.x - a.x) / dx) * (b.y - a.y));
+}
+
+/** Position box: from the entry to the target in time, at least wide enough to read. */
+function posSpan(px) {
+  const x0 = Math.min(px[0].x, px[1].x);
+  let x1 = Math.max(px[0].x, px[1].x);
+  if (x1 - x0 < 40) x1 = x0 + 150;
+  return { x0, x1 };
+}
+
+/** Stop of a position being drawn: half the target's distance, on the other side of the entry. */
+const autoStop = (entry, target) => entry - (target - entry) / 2;
+
 /** Where the grab handles of a drawing sit. */
 function handles(d, px, L) {
   if (d.type === 'hline') return [{ x: (L.pL + L.xRight) / 2, y: px[0].y }];
@@ -251,7 +297,23 @@ function hitItem(d, mx, my, tol) {
       return inBox(px[0].x, px[0].y, px[1].x, px[1].y);
     case 'fib': {
       const { x0, x1 } = fibSpan(px, L);
-      return inBox(x0, px[0].y, x1, px[1].y);
+      const { y0, y1 } = fibYs(d, px);
+      return inBox(x0, y0, x1, y1);
+    }
+    case 'pos': {
+      const { x0, x1 } = posSpan(px);
+      const ys = [px[0].y, px[1].y, px[2].y];
+      return inBox(x0, Math.min(...ys), x1, Math.max(...ys));
+    }
+    case 'channel': {
+      const off = channelOff(px);
+      const a2 = { x: px[0].x, y: px[0].y + off };
+      const b2 = { x: px[1].x, y: px[1].y + off };
+      if (distSeg(mx, my, px[0], px[1]) <= tol || distSeg(mx, my, a2, b2) <= tol) return true;
+      const dx = px[1].x - px[0].x;
+      if (Math.abs(dx) < 1 || mx < Math.min(px[0].x, px[1].x) || mx > Math.max(px[0].x, px[1].x)) return false;
+      const y = px[0].y + ((mx - px[0].x) / dx) * (px[1].y - px[0].y);
+      return my >= Math.min(y, y + off) && my <= Math.max(y, y + off);
     }
     case 'text': {
       const b = textBoxes.get(d.id);
@@ -360,7 +422,7 @@ function paintItem(ctx, d, selected) {
       ctx.font = `10px ${MONO}`;
       ctx.textAlign = 'left';
       let prevY = null;
-      for (const lv of FIB_LEVELS) {
+      for (const lv of levelsOf(d)) {
         // 0 at the second point, 1 at the first: drag from the swing start to the swing end.
         const y = b.y + (a.y - b.y) * lv;
         if (prevY != null) {
@@ -377,6 +439,60 @@ function paintItem(ctx, d, selected) {
       ctx.setLineDash([3, 4]);
       ctx.strokeStyle = alpha(ink, 0.6);
       seg(a, b);
+      break;
+    }
+    case 'channel': {
+      const off = channelOff(px);
+      const a2 = { x: a.x, y: a.y + off };
+      const b2 = { x: b.x, y: b.y + off };
+      ctx.fillStyle = alpha(ink, 0.08);
+      ctx.beginPath();
+      ctx.moveTo(a.x, a.y);
+      ctx.lineTo(b.x, b.y);
+      ctx.lineTo(b2.x, b2.y);
+      ctx.lineTo(a2.x, a2.y);
+      ctx.closePath();
+      ctx.fill();
+      seg(a, b);
+      seg(a2, b2);
+      ctx.lineWidth = 1;
+      ctx.setLineDash([4, 4]);
+      ctx.strokeStyle = alpha(ink, 0.6);
+      seg({ x: a.x, y: a.y + off / 2 }, { x: b.x, y: b.y + off / 2 });
+      break;
+    }
+    case 'pos': {
+      const entry = d.pts[0].p;
+      const target = d.pts[1].p;
+      const stop = d.pts[2] ? d.pts[2].p : autoStop(entry, target);
+      const ys = toXY({ t: d.pts[1].t, p: stop }).y;
+      const { x0, x1 } = posSpan(px);
+      const long = target >= entry;
+      ctx.fillStyle = alpha(UP, 0.2);
+      ctx.fillRect(x0, Math.min(a.y, b.y), x1 - x0, Math.abs(b.y - a.y));
+      ctx.fillStyle = alpha(DOWN, 0.2);
+      ctx.fillRect(x0, Math.min(a.y, ys), x1 - x0, Math.abs(ys - a.y));
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = UP;
+      seg({ x: x0, y: b.y }, { x: x1, y: b.y });
+      ctx.strokeStyle = DOWN;
+      seg({ x: x0, y: ys }, { x: x1, y: ys });
+      ctx.strokeStyle = ink;
+      ctx.lineWidth = lw;
+      seg({ x: x0, y: a.y }, { x: x1, y: a.y });
+      const pct = (v) => (entry ? `${(Math.abs(v / entry - 1) * 100).toFixed(2)}%` : '');
+      const risk = Math.abs(entry - stop);
+      const rr = risk > 0 ? Math.abs(target - entry) / risk : 0;
+      ctx.font = `600 11px ${MONO}`;
+      ctx.textAlign = 'center';
+      const cx = (x0 + x1) / 2;
+      ctx.fillStyle = UP;
+      ctx.fillText(`Target ${fP(target)} (+${pct(target)})`, cx, b.y + (b.y <= a.y ? -5 : 13));
+      ctx.fillStyle = DOWN;
+      ctx.fillText(`Stop ${fP(stop)} (−${pct(stop)})`, cx, ys + (ys >= a.y ? 13 : -5));
+      ctx.fillStyle = ink;
+      ctx.textAlign = 'left';
+      ctx.fillText(`${long ? 'Long' : 'Short'} ${fP(entry)} · R:R ${rr.toFixed(2)}`, x0 + 5, a.y + (long ? -5 : 13));
       break;
     }
     case 'measure': {
@@ -495,7 +611,8 @@ function paint(ctx) {
   }
   const n = POINTS[create.type];
   const text = create.type === 'text' ? 'Text' : undefined;
-  paintItem(ctx, { id: '', type: create.type, pts: n === 1 ? [create.b] : [create.a, create.b], color, w: width, text }, n === 2);
+  const levels = create.type === 'fib' ? fibLevels : undefined;
+  paintItem(ctx, { id: '', type: create.type, pts: n === 1 ? [create.b] : [create.a, create.b], color, w: width, text, levels }, n === 2);
 }
 
 /* ---------- pointer handling (canvas coordinates) ---------- */
@@ -617,6 +734,8 @@ function pointerMove(mx, my) {
       const o = drag.origPx[drag.h];
       // Single-handle lines grab at a fixed spot; move them by the pointer delta from their own anchor.
       d.pts[drag.h] = anchor(o.x + dx, o.y + dy);
+      // A position's stop sits at the target's time; only its price is its own.
+      if (d.type === 'pos') d.pts[2] = { t: d.pts[1].t, p: d.pts[2].p };
     } else {
       d.pts = drag.origPx.map((o, i) => toData(o.x + dx, o.y + dy, !drag.isFy[i]));
     }
@@ -659,7 +778,16 @@ function pointerUp() {
       c.b = c.a;
     } else {
       create = null;
-      const item = commit({ type: c.type, pts: [c.a, c.b] });
+      const extra = {};
+      const pts = [c.a, c.b];
+      if (c.type === 'fib') extra.levels = [...fibLevels];
+      if (c.type === 'pos') pts.push({ t: c.b.t, p: autoStop(c.a.p, c.b.p) });
+      if (c.type === 'channel') {
+        // The second line starts a little above the first; its handle sets the width.
+        const [pa, pb] = pts.map(toXY);
+        pts.push(toData((pa.x + pb.x) / 2, (pa.y + pb.y) / 2 - 50, true));
+      }
+      const item = commit({ type: c.type, pts, ...extra });
       tool = 'cursor';
       sel = item.id;
     }
@@ -791,6 +919,138 @@ function editText(d) {
   });
 }
 
+/* ---------- fib levels ---------- */
+
+function makeDialog(id, title, body) {
+  const dlg = document.createElement('dialog');
+  dlg.id = id;
+  dlg.className = 'dlg';
+  dlg.innerHTML = `<div class="dlg-head"><h2>${title}</h2><button type="button" class="dlg-x" aria-label="Close">×</button></div>${body}`;
+  dlg.querySelector('.dlg-x').addEventListener('click', () => dlg.close());
+  dlg.addEventListener('click', (e) => {
+    if (e.target === dlg) dlg.close(); // backdrop
+  });
+  document.body.append(dlg);
+  return dlg;
+}
+
+let $fibDlg = null;
+function openFibDialog() {
+  if (!$fibDlg) {
+    $fibDlg = makeDialog(
+      'fib-dlg',
+      'Fib levels',
+      `<div class="fib-grid">${FIB_CHOICES.map((lv) => `<label class="layer-opt"><input type="checkbox" value="${lv}"> ${lv}</label>`).join('')}</div>
+       <p class="dlg-err" role="alert"></p>
+       <p class="dlg-note">Applies to the selected fib and to the ones you draw next.</p>`
+    );
+    $fibDlg.addEventListener('change', () => {
+      const picked = [...$fibDlg.querySelectorAll('input:checked')].map((i) => Number(i.value));
+      const $err = $fibDlg.querySelector('.dlg-err');
+      if (picked.length < 2) {
+        $err.textContent = 'Keep at least two levels';
+        return;
+      }
+      $err.textContent = '';
+      fibLevels = picked;
+      savePrefs();
+      const cur = byId(sel);
+      if (cur?.type === 'fib') {
+        pushUndo();
+        cur.levels = [...picked];
+        save();
+      }
+      host.redraw();
+    });
+  }
+  const cur = byId(sel);
+  const on = cur?.type === 'fib' ? levelsOf(cur) : fibLevels;
+  for (const i of $fibDlg.querySelectorAll('input')) i.checked = on.includes(Number(i.value));
+  $fibDlg.querySelector('.dlg-err').textContent = '';
+  $fibDlg.showModal();
+}
+
+/* ---------- copy drawings between devices ---------- */
+
+const SHARE_TAG = 'heatrip-drawings';
+function exportAll() {
+  save();
+  return JSON.stringify({ [SHARE_TAG]: 1, markets: store });
+}
+
+/** Adds the drawings in `text` to the ones here. @returns how many were added, or -1 if it is not an export. */
+function importAll(text) {
+  let data;
+  try {
+    data = JSON.parse(text.trim());
+  } catch {
+    return -1;
+  }
+  if (!data || data[SHARE_TAG] !== 1 || !data.markets || typeof data.markets !== 'object') return -1;
+  save();
+  let added = 0;
+  for (const [market, list] of Object.entries(data.markets)) {
+    if (!Array.isArray(list) || !/^[\w:]{1,40}$/.test(market)) continue;
+    const have = Array.isArray(store[market]) ? store[market] : [];
+    const ids = new Set(have.map((d) => d.id));
+    for (const d of list) {
+      if (!validItem(d) || typeof d.id !== 'string' || ids.has(d.id)) continue;
+      have.push(clean(d));
+      ids.add(d.id);
+      added++;
+    }
+    if (have.length) store[market] = have;
+  }
+  try {
+    localStorage.setItem(STORE_KEY, JSON.stringify(store));
+  } catch {
+    host.toast('Could not save drawings: browser storage is full');
+  }
+  sym = null; // reload this market's drawings from the store
+  host.redraw();
+  return added;
+}
+
+let $shareDlg = null;
+function openShareDialog() {
+  if (!$shareDlg) {
+    $shareDlg = makeDialog(
+      'share-dlg',
+      'Move drawings to another device',
+      `<p class="dlg-note">1. Here: copy. 2. On the other device: open this window, paste, import. Drawings of every market are included; nothing is uploaded.</p>
+       <div class="dlg-row"><button type="button" class="dlg-add" data-act="copy">Copy my drawings</button></div>
+       <textarea rows="4" spellcheck="false" aria-label="Paste copied drawings here" placeholder="Paste drawings copied on another device"></textarea>
+       <p class="dlg-err" role="alert"></p>
+       <div class="dlg-row"><button type="button" class="dlg-alt" data-act="import">Import pasted drawings</button></div>`
+    );
+    const $msg = $shareDlg.querySelector('.dlg-err');
+    const $ta = $shareDlg.querySelector('textarea');
+    $shareDlg.querySelector('[data-act="copy"]').addEventListener('click', async () => {
+      const text = exportAll();
+      const count = Object.values(store).reduce((n, l) => n + l.length, 0);
+      try {
+        await navigator.clipboard.writeText(text);
+        $msg.textContent = count ? `Copied ${count} drawing${count === 1 ? '' : 's'}.` : 'There are no drawings to copy yet.';
+      } catch {
+        $ta.value = text;
+        $ta.select();
+        $msg.textContent = 'Copying is blocked here. The text is in the box: copy it by hand.';
+      }
+    });
+    $shareDlg.querySelector('[data-act="import"]').addEventListener('click', () => {
+      const n = importAll($ta.value);
+      if (n < 0) $msg.textContent = 'That is not a heat.rip drawings export.';
+      else {
+        $msg.textContent = n ? `Added ${n} drawing${n === 1 ? '' : 's'}.` : 'Nothing new: those drawings are already here.';
+        $ta.value = '';
+      }
+    });
+  }
+  $shareDlg.querySelector('.dlg-err').textContent = '';
+  $shareDlg.querySelector('textarea').value = '';
+  $shareDlg.showModal();
+}
+
 /* ---------- toolbar ---------- */
 
 function updateUI() {
@@ -812,6 +1072,8 @@ function updateUI() {
   const $w = $sel.querySelector('[data-act="width"]');
   $w.style.setProperty('--dw', `${Math.round(w)}px`);
   $sel.querySelector('[data-act="edit"]').hidden = cur?.type !== 'text';
+  $sel.querySelector('[data-act="levels"]').hidden = !(cur ? cur.type === 'fib' : tool === 'fib');
+  $sel.querySelector('[data-act="alert"]').hidden = cur?.type !== 'hline';
   $sel.querySelector('[data-act="del"]').hidden = !cur;
 }
 
@@ -828,7 +1090,8 @@ function buildUI() {
     '<span class="dt-sep" aria-hidden="true"></span>' +
     btn('data-act="magnet" aria-pressed="false"', 'Magnet: snap points to candle open, high, low, close', ICON_MAGNET) +
     btn('data-act="undo"', 'Undo (Ctrl+Z)', ICON_UNDO) +
-    btn('data-act="clear"', 'Remove all drawings on this chart', ICON_TRASH);
+    btn('data-act="clear"', 'Remove all drawings on this chart', ICON_TRASH) +
+    btn('data-act="share"', 'Copy drawings to another device', ICON_SHARE);
 
   $tools.addEventListener('click', (e) => {
     const b = e.target.closest('button');
@@ -845,6 +1108,7 @@ function buildUI() {
     } else if (b.dataset.act === 'undo') {
       if (!undo()) host.toast('Nothing to undo');
     } else if (b.dataset.act === 'clear') clearAll();
+    else if (b.dataset.act === 'share') openShareDialog();
   });
 
   $sel.innerHTML =
@@ -854,6 +1118,8 @@ function buildUI() {
     ).join('') +
     '<button type="button" class="ds-btn ds-w" data-act="width" title="Line thickness" aria-label="Line thickness"><i></i></button>' +
     `<button type="button" class="ds-btn" data-act="edit" title="Edit text" aria-label="Edit text" hidden>${svg('<path d="M4 20l1-4L16 5l3 3L8 19z"/>', 18)}</button>` +
+    `<button type="button" class="ds-btn" data-act="levels" title="Fib levels" aria-label="Fib levels" hidden>${svg(ICON_LEVELS, 18)}</button>` +
+    `<button type="button" class="ds-btn" data-act="alert" title="Alert me when price reaches this line" aria-label="Set a price alert at this line" hidden>${svg(ICON_BELL, 18)}</button>` +
     `<button type="button" class="ds-btn ds-del" data-act="del" title="Delete drawing (Del)" aria-label="Delete drawing" hidden>${svg(ICON_TRASH, 18)}</button>`;
 
   $sel.addEventListener('click', (e) => {
@@ -879,6 +1145,9 @@ function buildUI() {
       }
     } else if (b.dataset.act === 'edit') {
       if (cur) editText(cur);
+    } else if (b.dataset.act === 'levels') openFibDialog();
+    else if (b.dataset.act === 'alert') {
+      if (cur) host.alertAt?.(cur.pts[0].p);
     } else if (b.dataset.act === 'del') deleteSelected();
     updateUI();
     host.redraw();
@@ -927,7 +1196,7 @@ function buildUI() {
 }
 
 /**
- * @param h `{ layout(), tf(), sym(), size() -> { W, H, bottom }, redraw(), toast(msg, ms, undo) }`
+ * @param h `{ layout(), tf(), sym(), size() -> { W, H, bottom }, redraw(), toast(msg, ms, undo), alertAt(price) }`
  */
 export function initDrawings(h) {
   host = h;

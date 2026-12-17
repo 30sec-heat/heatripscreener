@@ -3,7 +3,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const DATA_PATH = path.join(__dirname, '../../data/mirrorly.json');
+const DATA_PATH = path.join(process.env.DATA_DIR || path.join(__dirname, '../../data'), 'mirrorly.json');
 
 function defaultFeedUrl(): string {
   const u = new URL('https://portal.mirrorly.xyz/api/live-trades/feed');
