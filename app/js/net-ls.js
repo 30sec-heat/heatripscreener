@@ -1,4 +1,8 @@
-/** Net long/short cumulative series from USD OI and price (1m Velo); oiDelta uses intrabar body or vs prior close. */
+/**
+ * Net long/short cumulative series from open interest and price (finest rows). The feed's open interest is
+ * in coins (whatever its name says), so each step is turned into USD at that bar's close.
+ * oiDelta uses the intrabar body, or the change vs the prior close.
+ */
 const PRICE_FLAT_EPS = 1e-12;
 const OI_INTRABAR_EPS = 1e-6;
 const OI_DELTA_ZERO = 1e-9;
@@ -28,8 +32,8 @@ export function cumNetLS(oiArr, bars, mode) {
       continue;
     }
     const prod = pChg * oiDelta;
-    if (mode === 'longs' && prod < 0) cum += oiDelta;
-    else if (mode === 'shorts' && prod > 0) cum += oiDelta;
+    if (mode === 'longs' && prod < 0) cum += oiDelta * bars[i].c;
+    else if (mode === 'shorts' && prod > 0) cum += oiDelta * bars[i].c;
     out.push(cum);
   }
   return out;
@@ -57,7 +61,7 @@ export function cumNetLSMulti(perEx, activeEx, bars, mode) {
       if (mode === 'longs' && prod < 0) step += oiDelta;
       else if (mode === 'shorts' && prod > 0) step += oiDelta;
     }
-    cum += step;
+    cum += step * bars[i].c;
     out.push(cum);
   }
   return out;

@@ -2298,7 +2298,7 @@ function draw() {
     ctx.moveTo(pL, py - 1);
     ctx.lineTo(xRight, py - 1);
     ctx.stroke();
-    const topPad = s === 'oi' ? 2 : 9;
+    const topPad = 9;
     const pH = Math.max(s === 'oi' ? 4 : 6, rowH - topPad);
     const dT = py + topPad;
 
@@ -2312,13 +2312,19 @@ function draw() {
       ctx.fillStyle = col;
       ctx.font = "600 9px -apple-system,BlinkMacSystemFont,'Segoe UI','Trebuchet MS',Roboto,Ubuntu,sans-serif";
       ctx.textAlign = 'left';
-      ctx.fillText(s === 'netlongs' ? 'NET LONGS' : 'NET SHORTS', pL + 3, py + 7);
+      const title = s === 'netlongs' ? 'NET LONGS $' : 'NET SHORTS $';
+      ctx.fillText(title, pL + 3, py + 7);
+      // Counted from the left edge of the screen: what was added or closed over the bars in view.
+      const inView = (full) => {
+        const from = st > 0 ? full[st - 1] : 0;
+        return full.slice(st, end).map((val) => val - from);
+      };
       if (xhI >= 0) {
         const at = ind.split
-          ? activeEx.map((ex) => `${EX_SHORT[ex]} ${fSignedN(getNetLS(ext1m, all, mode, ex)[st + xhI])}`).join('  ')
-          : fSignedN(getNetLS(ext1m, all, mode)[st + xhI]);
+          ? activeEx.map((ex) => `${EX_SHORT[ex]} ${fSignedN(inView(getNetLS(ext1m, all, mode, ex))[xhI])}`).join('  ')
+          : fSignedN(inView(getNetLS(ext1m, all, mode))[xhI]);
         ctx.fillStyle = chartTheme.crosshairLabelText;
-        ctx.fillText(at, pL + 72, py + 7);
+        ctx.fillText(at, pL + 9 + ctx.measureText(title).width, py + 7);
       }
 
       ctx.save();
@@ -2329,7 +2335,7 @@ function draw() {
       if (ind.split) {
         const series = [];
         for (const ex of activeEx) {
-          const vals = getNetLS(ext1m, all, mode, ex).slice(st, end);
+          const vals = inView(getNetLS(ext1m, all, mode, ex));
           const { toY: ty, last: lst } = linePanelScale(vals, dT, pH);
           let ly = Math.max(dT + 8, Math.min(dT + pH - 2, ty(lst) + 3));
           series.push({ ex, vals, ly });
@@ -2357,7 +2363,7 @@ function draw() {
           );
         }
       } else {
-        const vals = getNetLS(ext1m, all, mode).slice(st, end);
+        const vals = inView(getNetLS(ext1m, all, mode));
         drawLine(ctx, vals, dT, pH, pL, xRight, toX, col, fill, 0.8);
       }
       ctx.restore();
@@ -2365,10 +2371,18 @@ function draw() {
 
     if (s === 'oi') {
       const disp = getOIDisp(ext1m, all);
-      const oiAgg = disp.agg.slice(st, end);
-      const gBounds = oiAbsBoundsFromAgg(disp.agg);
-      if (gBounds)
-        oiPanelHud = { dT, pH, base: 0, hi: gBounds.hi, lo: gBounds.lo, agg: oiAgg };
+      // The feed is in coins: value each bar at its close. The panel shows the change since the left edge.
+      const inUsd = (rows) =>
+        rows.slice(st, end).map((b, i) => {
+          const px = shown[i].c;
+          return { oiO: b.oiO * px, oiH: b.oiH * px, oiL: b.oiL * px, oiC: b.oiC * px, oi: b.oiC * px };
+        });
+      const oiAgg = inUsd(disp.agg);
+      const oiBase = oiAgg[0]?.oiO ?? 0;
+      ctx.fillStyle = chartTheme.oiLine;
+      ctx.font = "600 9px -apple-system,BlinkMacSystemFont,'Segoe UI','Trebuchet MS',Roboto,Ubuntu,sans-serif";
+      ctx.textAlign = 'left';
+      ctx.fillText('OPEN INTEREST $', pL + 3, py + 7);
       ctx.save();
       ctx.beginPath();
       ctx.rect(pL, dT, indClipW, pH);
@@ -2376,7 +2390,7 @@ function draw() {
       if (ind.split) {
         const series = [];
         for (const ex of activeEx) {
-          const exOi = disp.perEx[ex].slice(st, end);
+          const exOi = inUsd(disp.perEx[ex]);
           const col = EX_COLORS[ex] || chartTheme.splitMuted;
           series.push({ exOi, ex, col });
         }
@@ -2387,7 +2401,6 @@ function draw() {
           const m = series[ei];
           const xOff = (ei - (nex - 1) / 2) * Math.min(9, cw * 0.11);
           const toXEx = (i) => toX(i) + xOff;
-          const boundsEx = oiAbsBoundsFromAgg(disp.perEx[m.ex]);
           drawOiCandlesPanel(
             ctx,
             m.exOi,
@@ -2398,7 +2411,7 @@ function draw() {
             toXEx,
             obW,
             owk,
-            0,
+            m.exOi[0]?.oiO ?? 0,
             {
               wickBull: m.col,
               wickBear: m.col,
@@ -2410,29 +2423,13 @@ function draw() {
             '',
             undefined,
             ei === nex - 1,
-            boundsEx || undefined,
+            undefined,
             false
           );
         }
       } else {
-        drawOiCandlesPanel(
-          ctx,
-          oiAgg,
-          dT,
-          pH,
-          pL,
-          xRight,
-          toX,
-          bW,
-          wkW,
-          0,
-          null,
-          '',
-          undefined,
-          true,
-          gBounds || undefined,
-          false
-        );
+        const scale = drawOiCandlesPanel(ctx, oiAgg, dT, pH, pL, xRight, toX, bW, wkW, oiBase, null, '', undefined, true, undefined, true);
+        if (scale) oiPanelHud = { dT, pH, base: oiBase, hi: scale.hi, lo: scale.lo, agg: oiAgg };
       }
       ctx.restore();
     }
@@ -2607,7 +2604,7 @@ function draw() {
       ctx.fillStyle = chartTheme.crosshairLabelText;
       ctx.font = "10px -apple-system,BlinkMacSystemFont,'Segoe UI','Trebuchet MS',Roboto,Ubuntu,sans-serif";
       ctx.textAlign = 'left';
-      ctx.fillText(fN(vAbs), xRight + 3, mouseY + 3);
+      ctx.fillText(`$${fN(vAbs)}`, xRight + 3, mouseY + 3);
     }
     const ci = Math.floor((mouseX - pL - plotShiftX) / cw);
     if (ci >= 0 && ci < shown.length) {
@@ -2639,7 +2636,7 @@ function draw() {
         const ob = opX.agg[ci];
         if (ob) {
           const dBody = ob.oiC - ob.oiO;
-          oiHud = `OI O ${fN(ob.oiO)} H ${fN(ob.oiH)} L ${fN(ob.oiL)} C ${fN(ob.oiC)}  ${fSignedN(dBody)} vs open`;
+          oiHud = `OI $  O ${fN(ob.oiO)} H ${fN(ob.oiH)} L ${fN(ob.oiL)} C ${fN(ob.oiC)}  ${fSignedN(dBody)} this bar  ${fSignedN(ob.oiC - opX.base)} in view`;
         }
       }
       const iw = Math.max(

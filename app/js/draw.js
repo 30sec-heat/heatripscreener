@@ -26,7 +26,7 @@ export function drawOiCandlesPanel(
   showEndLabel = true
 ) {
   const n = oiBars.length;
-  if (!n) return;
+  if (!n) return null;
   const wbU = colors?.wickBull ?? chartTheme.wickBull;
   const wbD = colors?.wickBear ?? chartTheme.wickBear;
   const bull = colors?.bull ?? chartTheme.bull;
@@ -157,21 +157,21 @@ export function drawOiCandlesPanel(
     let ly = toYp(lastPlot);
     ly = Math.max(dT + 8, Math.min(dT + pH - 2, ly + 3));
     if (typeof fixedLabelY === 'number' && !Number.isNaN(fixedLabelY)) ly = fixedLabelY;
-    const lastBarDelta = oiBars[n - 1].oiC - oiBars[n - 1].oiO;
+    // Total now, and the change since the left edge of the screen.
+    const change = useGlobal ? oiBars[n - 1].oiC - oiBars[n - 1].oiO : lastAbs - base;
     const endStr = label
-      ? `${label} ${fN(lastAbs)} ${fSignedN(lastBarDelta)}`
-      : `${fN(lastAbs)} ${fSignedN(lastBarDelta)}`;
+      ? `${label} $${fN(lastAbs)} ${fSignedN(change)}`
+      : `$${fN(lastAbs)} ${fSignedN(change)}`;
     ctx.fillText(endStr, toX(n - 1) + 3, ly);
   }
   if (edgeLabels) {
     ctx.fillStyle = chartTheme.gridText;
     ctx.font = "9px -apple-system,BlinkMacSystemFont,'Segoe UI','Trebuchet MS',Roboto,Ubuntu,sans-serif";
     ctx.textAlign = 'left';
-    const topLab = useGlobal ? hi : hi + base;
-    const botLab = useGlobal ? lo : lo + base;
-    ctx.fillText(fN(topLab), xRight + 2, dT + 5);
-    ctx.fillText(fN(botLab), xRight + 2, dT + pH);
+    ctx.fillText(useGlobal ? fN(hi) : fSignedN(hi), xRight + 2, dT + 5);
+    ctx.fillText(useGlobal ? fN(lo) : fSignedN(lo), xRight + 2, dT + pH);
   }
+  return { hi, lo };
 }
 
 export function linePanelScale(vals, dT, pH) {

@@ -16,9 +16,9 @@ function forwardFillOiBars(rows) {
 }
 
 /**
- * Map 1m OI OHLC onto 1m price bars. Server uses Velo `...#open_interest#aggregated#USD#Candles`
- * — values are already OI in USD; do **not** multiply by price (that couples ΔOI to price moves and
- * so pChg×oiDelta stays meaningful when OI USD is flat).
+ * Map 1m OI OHLC onto 1m price bars. Server uses Velo `...#open_interest#aggregated#USD#Candles`,
+ * whose values are in coins despite the name. They are kept in coins here, so a change in OI is a
+ * change in positions and not in price; the chart turns them into USD when it draws.
  * Per-venue rows are forward-filled, then summed to agg.
  */
 export function computeOIForSlice(shown, oiRaw, exOn) {
