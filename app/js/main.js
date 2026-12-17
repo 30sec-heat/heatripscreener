@@ -978,8 +978,15 @@ function connectWS() {
       fireAlerts(takeCrossed(sym, closed.h, closed.l, closed.t));
       const prevT = bars1m.length ? bars1m[bars1m.length - 1].t : -Infinity;
       if (closed.t > prevT) bars1m.push(closed);
-      else if (closed.t === prevT) bars1m[bars1m.length - 1] = closed;
-      curBar = null;
+      else {
+        // The data feed's own version of a candle first drawn from live prices: it has the volume.
+        for (let i = bars1m.length - 1; i >= Math.max(0, bars1m.length - 5); i--)
+          if (bars1m[i].t === closed.t) {
+            if (closed.v > 0 || !(bars1m[i].v > 0)) bars1m[i] = closed;
+            break;
+          }
+      }
+      if (!curBar || curBar.t <= closed.t) curBar = null;
       lastP = m.bar.close;
       patchSidebarLivePrice(sym, lastP);
       invalidateOICaches();
@@ -2834,11 +2841,15 @@ async function fetchChartData() {
   if (!res.ok) throw new Error(String(res.status));
   const data = await res.json();
   if (req !== chartReq) return false;
-  bars1m = data.bars || [];
+  // Minutes drawn from live prices that the data feed has not published yet stay on the chart.
+  const fresh = data.bars || [];
+  const lastFresh = fresh.length ? fresh[fresh.length - 1].t : -Infinity;
+  const held = bars1m.filter((b) => b.t > lastFresh && b.t > Date.now() - 5 * 60_000);
+  bars1m = held.length ? fresh.concat(held) : fresh;
   oiRaw = data.oiByEx || {};
   segments = data.segments || [];
   loadedTf = reqTf;
-  if (bars1m.length > 0) lastP = bars1m[bars1m.length - 1].c;
+  if (bars1m.length > 0 && !(curBar && curBar.t >= bars1m[bars1m.length - 1].t)) lastP = bars1m[bars1m.length - 1].c;
   invalidateOICaches();
   return true;
 }

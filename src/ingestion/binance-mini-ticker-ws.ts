@@ -8,6 +8,7 @@ const PRICE_URL = 'https://fapi.binance.com/fapi/v2/ticker/price';
 const SILENT_MS = 8000;
 const POLL_MS = 2000;
 let lastMsgAt = 0;
+let lastPollAt = 0;
 let wantedAt = 0;
 
 /** If the stream goes quiet again, keep prices moving from the REST price list (cheap: weight 2). */
@@ -16,6 +17,7 @@ async function pollWhileSilent() {
     if (Date.now() - lastMsgAt > SILENT_MS && Date.now() - wantedAt < 20_000) {
       const r = await fetch(PRICE_URL, { signal: AbortSignal.timeout(5000) });
       const arr = r.ok ? await r.json() : null;
+      if (Array.isArray(arr)) lastPollAt = Date.now();
       if (Array.isArray(arr))
         for (const x of arr) {
           const c = parseFloat(x?.price);
@@ -50,6 +52,14 @@ export function applyLiveTickerOverlay<T extends SlimTicker>(rows: T[]): T[] {
         Number.isFinite(L.q) && L.q >= 0 ? String(L.q) : r.quoteVolume,
     };
   });
+}
+
+/** Latest price of one market from the stream; asking keeps the stream open. */
+export function getBinanceLivePrice(symbol: string): number | null {
+  wantedAt = Date.now();
+  wake?.();
+  const c = bySym.get(symbol)?.c;
+  return c != null && Number.isFinite(c) && Date.now() - Math.max(lastMsgAt, lastPollAt) < 15_000 ? c : null;
 }
 
 /** The stream carries every market every second; with nobody on the site it is closed. */
