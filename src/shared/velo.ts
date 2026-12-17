@@ -45,42 +45,83 @@ function veloFetchSignal(): AbortSignal {
 const DEFAULT_MAX_CHUNK_MS = 450 * 60 * 1000;
 const VELO_MAX_CHUNK_MS = Math.max(120 * 60 * 1000, Number(process.env.VELO_MAX_CHUNK_MS) || DEFAULT_MAX_CHUNK_MS);
 
+/** Cap parallel Velo calls; a deep chart needs a few dozen requests. */
+const MAX_PARALLEL = 12;
+let running = 0;
+const waiting: (() => void)[] = [];
+async function limited<T>(fn: () => Promise<T>): Promise<T> {
+  if (running >= MAX_PARALLEL) await new Promise<void>((r) => waiting.push(r));
+  else running++;
+  try {
+    return await fn();
+  } finally {
+    const next = waiting.shift();
+    if (next) next(); // hand this slot over
+    else running--;
+  }
+}
+
+/** Velo sometimes stalls on a single request; past this, ask again and use whichever answers first. */
+const HEDGE_MS = 1500;
+
+/** Rows, or null when Velo rejects the range. Throws on network/server errors. */
+async function getRows(url: string): Promise<number[][] | null> {
+  const res = await fetch(url, { signal: veloFetchSignal(), headers: VELO_FETCH_HEADERS });
+  if (res.status === 400) return null;
+  if (!res.ok) throw new Error(`Velo ${res.status}`);
+  return (await res.json()).arr ?? [];
+}
+
+async function getRowsHedged(url: string): Promise<number[][] | null> {
+  const first = getRows(url);
+  first.catch(() => {}); // handled below; avoids an unhandled rejection while waiting
+  const slow = Symbol('slow');
+  const r = await Promise.race([first, sleep(HEDGE_MS).then(() => slow)]);
+  if (r !== slow) return r as number[][] | null;
+  return new Promise((resolve, reject) => {
+    let failed = 0;
+    const fail = (e: unknown) => { if (++failed === 2) reject(e); };
+    first.then(resolve, fail);
+    getRows(url).then(resolve, fail);
+  });
+}
+
+/** One request; null when it failed. Retries once unless Velo rejected the range (400). */
 async function fetchVeloRawOnce(
   symbol: string,
   resolution: number,
   begin: number,
   end: number,
-): Promise<number[][]> {
-  const url = `${VELO_API}?exchange=binance-futures&symbol=${encodeURIComponent(symbol)}&resolution=${resolution}&begin=${begin}&end=${end}`;
-  try {
-    const res = await fetch(url, {
-      signal: veloFetchSignal(),
-      headers: VELO_FETCH_HEADERS,
-    });
-    if (!res.ok) return [];
-    const data = await res.json();
-    return data.arr ?? [];
-  } catch {
-    return [];
+  exchange: string,
+): Promise<number[][] | null> {
+  const url = `${VELO_API}?exchange=${exchange}&symbol=${encodeURIComponent(symbol)}&resolution=${resolution}&begin=${begin}&end=${end}`;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (attempt) await sleep(300);
+    try {
+      return await limited(() => getRowsHedged(url));
+    } catch {
+      /* retry */
+    }
   }
+  return null;
+}
+
+/** Fetch any span by splitting it into requests Velo accepts (~450 bars each). */
+export async function fetchVeloRows(symbol: string, resolution: number, begin: number, end: number, exchange = 'binance-futures') {
+  const step = VELO_MAX_CHUNK_MS * resolution;
+  const windows: { b: number; e: number }[] = [];
+  for (let b = begin; b < end; b += step) windows.push({ b, e: Math.min(end, b + step) });
+  const parts = await Promise.all(windows.map(({ b, e }) => fetchVeloRawOnce(symbol, resolution, b, e, exchange)));
+  const byOpenSec = new Map<number, number[]>();
+  for (const rows of parts) for (const row of rows ?? []) byOpenSec.set(row[0], row);
+  return {
+    rows: [...byOpenSec.values()].sort((a, b) => a[0] - b[0]),
+    complete: parts.every((p) => p !== null),
+  };
 }
 
 export async function fetchVeloRaw(symbol: string, resolution: number, begin: number, end: number): Promise<number[][]> {
-  if (end <= begin) return [];
-  if (end - begin <= VELO_MAX_CHUNK_MS) return fetchVeloRawOnce(symbol, resolution, begin, end);
-
-  const windows: { b: number; e: number }[] = [];
-  for (let b = begin; b < end; b += VELO_MAX_CHUNK_MS) {
-    windows.push({ b, e: Math.min(end, b + VELO_MAX_CHUNK_MS) });
-  }
-  const parts = await Promise.all(
-    windows.map(({ b, e }) => fetchVeloRawOnce(symbol, resolution, b, e)),
-  );
-  const byOpenSec = new Map<number, number[]>();
-  for (const rows of parts) {
-    for (const row of rows) byOpenSec.set(row[0], row);
-  }
-  return [...byOpenSec.keys()].sort((a, b) => a - b).map((t) => byOpenSec.get(t)!);
+  return (await fetchVeloRows(symbol, resolution, begin, end)).rows;
 }
 
 export async function fetchVelo(symbol: string, resolution: number, begin: number, end: number): Promise<VeloBar[]> {

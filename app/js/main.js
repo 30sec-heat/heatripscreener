@@ -1,6 +1,6 @@
 import { GLOW, EMBER, MAX_BARS, EX_COLORS, EX_SHORT, SNIPER_MIN } from './constants.js';
 import { chartTheme, setChartTheme } from './chart-theme.js';
-import { fP, fN, fSignedN } from './format.js';
+import { fP, fN, fSignedN, isStock, symName, symDex, symText, symPair } from './format.js';
 import { computeOIForSlice, oiAbsBoundsFromAgg } from './oi.js';
 import { cumNetLS, cumNetLSMulti } from './net-ls.js';
 import {
@@ -17,6 +17,7 @@ import {
   registerMirrorlyRedraw,
   loadExchangeLogoManifest,
   drawMirrorlyExchangeDisc,
+  drawCohortDisc,
   mirrorlySidJit,
   pickMirrorlyHit,
   mirrorlyHitKey,
@@ -41,6 +42,32 @@ import {
   drawOscPanel,
   drawPctArrows,
 } from './chart-osc-panel.js';
+
+import {
+  allAlerts,
+  alertsFor,
+  addAlert,
+  removeAlert,
+  takeCrossed,
+  armAlertOutputs,
+  ringAlert,
+} from './alerts.js';
+import { initDrawings } from './drawings.js';
+import { looksLikePrivateKey, takeAddresses, tradedCoins, coinToSymbol } from './hl-wallet.js';
+import {
+  allLists,
+  activeList,
+  targetList,
+  selectList,
+  nameError,
+  createList,
+  updateList,
+  deleteList,
+  toggleInList,
+  parseSymbols,
+  exportSymbols,
+  onListsChanged,
+} from './watchlists.js';
 
 const cv = document.getElementById('cv');
 const ctx = cv.getContext('2d', { alpha: false, colorSpace: 'srgb' });
@@ -78,14 +105,23 @@ function scheduleLiveRedraw() {
   liveRedrawTimer = setTimeout(flush, gap - (now - liveRedrawT));
 }
 
+function pixelRatio() {
+  return Math.min(3, Math.max(1, window.devicePixelRatio || 1));
+}
+
+let booted = false;
 function resize() {
   const parent = cv.parentElement;
   if (!parent) return;
+  // Hidden behind the phone's Markets tab: keep the last size until it is visible again.
+  if (W && (!parent.clientWidth || !parent.clientHeight)) return;
   const W0 = Math.max(1, Math.floor(parent.clientWidth || 0));
   const H0 = Math.max(1, Math.floor(parent.clientHeight || 0));
+  const dpr = pixelRatio();
+  if (booted) pB = $sbw.clientHeight ? 30 : 18;
+  if (W === W0 && H === H0 && cv.width === Math.max(1, Math.round(W0 * dpr))) return;
   W = W0;
   H = H0;
-  const dpr = Math.min(4, Math.max(1, window.devicePixelRatio || 1));
   const bw = Math.max(1, Math.round(W * dpr));
   const bh = Math.max(1, Math.round(H * dpr));
   cv.style.width = `${W}px`;
@@ -94,7 +130,8 @@ function resize() {
   cv.height = bh;
   ctx.setTransform(bw / W, 0, 0, bh / H, 0, 0);
   ctx.imageSmoothingEnabled = true;
-  scheduleRedraw();
+  // Resizing clears the canvas; repaint now so it does not flash.
+  if (booted) draw();
 }
 resize();
 window.addEventListener('resize', resize);
@@ -138,29 +175,25 @@ function toggleTheme() {
   scheduleRedraw();
 }
 
-window.addEventListener(
-  'scroll',
-  () => {
-    window.scrollTo(0, 0);
-  },
-  true
-);
-
-/** OI + net L/S: 1m price + 1m OI from /api/chart. */
+/** Price and OI come from /api/chart as the finest rows available (1m recent, coarser further back). */
 const ind = {
   netlongs: true,
   netshorts: true,
   oi: false,
-  osc: true,
-  sniper: true,
+  osc: false,
+  sniper: false,
   rev: false,
   vrng: false,
   volume: false,
   split: false,
   headlines: false,
-  mirrorly: false,
+  mirrorly: true,
+  hdprofit: true,
+  hdloss: true,
   obwalls: false,
 };
+/** Raised when the default indicators change, so saved choices from before are replaced once. */
+const IND_DEFAULTS_VERSION = 2;
 const PANEL_GAP = 4;
 /** Min height for all indicator rows combined (drag OHLC vs stack divider). */
 const MIN_IND_BLOCK_PER_ROW = 14;
@@ -179,8 +212,8 @@ let resizeDrag = null;
 const exOn = new Set(['binance-futures', 'bybit', 'okex-swap', 'deribit', 'hyperliquid']);
 const KNOWN_EX = ['binance-futures', 'bybit', 'okex-swap', 'deribit', 'hyperliquid'];
 
-let cacheKey = '';
-let cachedOI = null;
+/** Bumped whenever bars, OI or venues change; derived series are cached against it. */
+let dataVer = 0;
 let oiFullCacheKey = '';
 let oiFullCached = null;
 
@@ -188,8 +221,8 @@ let oiFullCached = null;
 function getOIFull1m(ext1m) {
   const nClosed = bars1m.length;
   const lc = bars1m[nClosed - 1];
-  const f = curBar && ext1m.length > nClosed ? curBar : null;
-  const k = `${nClosed}:${lc?.t ?? 0}:${f ? `${f.o},${f.h},${f.l},${f.c}` : '-'}:${[...exOn].join(',')}:${ind.split}`;
+  const f = curBar;
+  const k = `${nClosed}:${lc?.t ?? 0}:${f ? `${f.o},${f.h},${f.l},${f.c}` : '-'}:${[...exOn].join(',')}:${ind.split}:${ext1m.length}`;
   if (k === oiFullCacheKey && oiFullCached) return oiFullCached;
   oiFullCacheKey = k;
   oiFullCached = computeOIForSlice(ext1m, oiRaw, exOn);
@@ -216,21 +249,41 @@ function sumPerExToAgg(perExDisp, activeEx, len) {
   return agg;
 }
 
-function getOIDisplayTf(shownSlice, ext1m) {
+/** OI rows aggregated to the chart timeframe, for all loaded bars. */
+let oiDispCache = { src: null, tf: 0, perEx: null, agg: null };
+function getOIDisp(ext1m, all) {
   const full = getOIFull1m(ext1m);
-  const perExDisp = aggregatePerExOiToTf(full.perEx, ext1m, shownSlice, full.activeEx, tf);
-  const agg = sumPerExToAgg(perExDisp, full.activeEx, shownSlice.length);
-  return { perEx: perExDisp, agg, activeEx: full.activeEx };
+  if (oiDispCache.src !== full || oiDispCache.tf !== tf) {
+    const perEx = tf <= 60 ? full.perEx : aggregatePerExOiToTf(full.perEx, ext1m, all, full.activeEx, tf);
+    const agg = tf <= 60 ? full.agg : sumPerExToAgg(perEx, full.activeEx, all.length);
+    oiDispCache = { src: full, tf, perEx, agg };
+  }
+  return oiDispCache;
+}
+
+/**
+ * Cumulative net longs/shorts per display bar. Computed on the finest rows, then read at each bar's
+ * close, so a 1h bar sums its 1m moves instead of judging one net hourly move.
+ */
+let netCache = { src: null, tf: 0, vals: new Map() };
+function getNetLS(ext1m, all, mode, ex = '') {
+  const full = getOIFull1m(ext1m);
+  if (netCache.src !== full || netCache.tf !== tf) netCache = { src: full, tf, vals: new Map() };
+  const k = mode + ex;
+  if (!netCache.vals.has(k)) {
+    const cum = ex
+      ? cumNetLS(full.perEx[ex], ext1m, mode)
+      : cumNetLSMulti(full.perEx, full.activeEx, ext1m, mode);
+    netCache.vals.set(k, downsampleCumToTf(cum, ext1m, all, tf));
+  }
+  return netCache.vals.get(k);
 }
 let sniperCache = { k: '', sig: [], extSt: 0 };
 let revCache = { k: '', sig: [] };
 let vrngCache = { k: '', sig: [], extSt: 0 };
-let loadMoreTimer = null;
-let panScrollSnap = 0;
-let sbScrollSnap = 0;
 
 function invalidateOISlice() {
-  cacheKey = '';
+  dataVer++;
   oiFullCacheKey = '';
   oiFullCached = null;
   sniperCache.k = '';
@@ -265,6 +318,12 @@ document.querySelectorAll('input[data-ind]').forEach((inp) => {
         hideMirrorlyTip();
       }
     }
+    if (kk === 'hdprofit' || kk === 'hdloss') {
+      if (ind[kk]) void refreshHyperdash();
+      mirrorlyTipPinned = false;
+      mirrorlyTipPinnedKey = '';
+      hideMirrorlyTip();
+    }
     if (kk === 'obwalls' && !ind.obwalls) {
       tapeWallsLoadedKey = '';
       tapeWallsSegments.length = 0;
@@ -287,12 +346,19 @@ document.querySelectorAll('input[data-ind]').forEach((inp) => {
 document.querySelectorAll('[data-ex]').forEach((b) => {
   b.addEventListener('click', () => {
     const k = b.dataset.ex;
-    if (exOn.has(k)) exOn.delete(k);
-    else exOn.add(k);
+    if (exOn.has(k)) {
+      if (exOn.size === 1) {
+        toast('Keep at least one venue on');
+        return;
+      }
+      exOn.delete(k);
+    } else exOn.add(k);
     b.classList.toggle('on', exOn.has(k));
-    invalidateOISlice();
     scheduleSaveUiConfig();
-    scheduleRedraw();
+    if (ind.split) {
+      invalidateOISlice();
+      scheduleRedraw();
+    } else void reloadChartData(); // the server sums OI over the selected venues
   });
 });
 
@@ -318,8 +384,8 @@ function scheduleTapeWallsFetch(shown) {
     }
     return;
   }
-  const fromMs = shown[0].t;
   const toMs = shown[shown.length - 1].t + tf * 1000;
+  const fromMs = Math.max(shown[0].t, toMs - 3 * 86400000);
   const key = `${sym}|${fromMs}|${toMs}`;
   if (key === tapeWallsLoadedKey) return;
   if (tapeWallsDeb) clearTimeout(tapeWallsDeb);
@@ -363,25 +429,29 @@ let vis = 1000;
 let scrollOff = 0;
 let autoScr = true;
 let targetVis = 1000;
-let loadedHours = 17;
 let bars1m = [];
 let oiRaw = {};
 let curBar = null;
 let lastP = null;
 let isDrag = false;
 let dragX0 = 0;
-let dragOff0 = 0;
+let dragPos0 = 0;
 /** Live-edge overscroll + Alt/⌘ fine nudge: horizontal px shift for candle strip (±PLOT_SHIFT_MAX). */
 let plotShiftX = 0;
 const PLOT_SHIFT_MAX = 320;
 let plotShiftDrag = false;
 let plotShiftDragX0 = 0;
 let plotShift0 = 0;
-let plotShiftX0 = 0;
-let annotDrawOn = false;
-const annotStrokes = [];
-let annotDrawing = null;
-const ANNOT_MIN_DIST = 1.5;
+const drawings = initDrawings({
+  layout: () => lastLayout,
+  tf: () => tf,
+  sym: () => sym,
+  size: () => ({ W, H, bottom: H - pB }),
+  redraw: () => scheduleRedraw(),
+  toast: (...a) => toast(...a),
+});
+/** The current press was taken by a drawing (placing or moving one), so it is not a pan or a tap. */
+let drawCaptured = false;
 let mouseX = -1;
 let mouseY = -1;
 let showXH = false;
@@ -390,14 +460,30 @@ let prevMouseCanvasY = NaN;
 let prevShowXH = false;
 let panelDividerY = 0;
 
+let extCache = { ver: -1, loaded: false, ext: [], tf: 0, all: null };
+/** Loaded rows plus the forming minute (which replaces a row with the same open time). */
 function ext1mSeries() {
   if (!chartHistoryLoaded) return bars1m;
-  return curBar ? bars1m.concat([curBar]) : bars1m;
+  if (extCache.ver !== dataVer || !extCache.loaded) {
+    let ext = bars1m;
+    if (curBar) {
+      const lastT = bars1m.length ? bars1m[bars1m.length - 1].t : -Infinity;
+      if (curBar.t > lastT) ext = bars1m.concat([curBar]);
+      else if (curBar.t === lastT) ext = bars1m.slice(0, -1).concat([curBar]);
+    }
+    extCache = { ver: dataVer, loaded: true, ext, tf: 0, all: null };
+  }
+  return extCache.ext;
 }
 
 function displayAllFromExt(ext) {
-  if (!ext.length) return [];
-  return tf <= 60 ? ext : aggregateOHLCVFrom1m(ext, tf);
+  if (!ext.length || tf <= 60) return ext;
+  if (ext !== extCache.ext) return aggregateOHLCVFrom1m(ext, tf);
+  if (extCache.tf !== tf) {
+    extCache.tf = tf;
+    extCache.all = aggregateOHLCVFrom1m(ext, tf);
+  }
+  return extCache.all;
 }
 
 function displayBarCount() {
@@ -418,17 +504,53 @@ async function refreshMirrorly() {
   }
 }
 
+/** Hyperdash cohort positions (very profitable / very unprofitable wallets) from GET /api/hyperdash. */
+let hyperdashRows = [];
+async function refreshHyperdash() {
+  if (!ind.hdprofit && !ind.hdloss) return;
+  const forSym = sym;
+  try {
+    const r = await fetch(`/api/hyperdash?symbol=${encodeURIComponent(forSym)}`, { cache: 'no-store' });
+    if (!r.ok || forSym !== sym) return;
+    const j = await r.json();
+    hyperdashRows = Array.isArray(j.positions) ? j.positions : [];
+    scheduleRedraw();
+  } catch (_e) {
+    /* ignore */
+  }
+}
+
+/** Trader markers of either kind are showing, so the chart has marker hit targets. */
+const markersOn = () => ind.mirrorly || ind.hdprofit || ind.hdloss;
+/** Rows to mark on the chart: Mirrorly traders plus the Hyperdash cohorts that are switched on. */
+function markerRows() {
+  const rows = ind.mirrorly ? mirrorlyRows : [];
+  if (!hyperdashRows.length || (!ind.hdprofit && !ind.hdloss)) return rows;
+  return rows.concat(
+    hyperdashRows.filter((r) => (r.cohort === 'very_profitable' ? ind.hdprofit : ind.hdloss))
+  );
+}
+
+const TIMEFRAMES = [60, 300, 900, 3600];
+
 function setTf(sec) {
   const n = Number(sec);
-  if (n !== 60 && n !== 300) return;
-  if (tf === n) return;
+  if (!TIMEFRAMES.includes(n) || tf === n) return;
+  stopGlide();
   tf = n;
+  scrollOff = 0;
+  plotShiftX = 0;
+  targetVis = defaultVis();
+  showXH = false;
+  // Show the new timeframe at once from what is loaded; fetch deeper history if it needs any.
+  dropCoarserThanTf();
   document.querySelectorAll('[data-tf]').forEach((b) => b.classList.toggle('on', Number(b.dataset.tf) === tf));
   invalidateOICaches();
-  clamp();
+  fitVis();
   updSB();
   scheduleSaveUiConfig();
   scheduleRedraw();
+  if (tf > loadedTf) void reloadChartData();
 }
 
 const $ = (id) => document.getElementById(id);
@@ -444,11 +566,26 @@ function syncVisLabel() {
   if ($zv) $zv.textContent = String(vis);
 }
 
+/** Warn when the socket is down or the newest bar is old: stale prices must not look live. */
+const STALE_BAR_MS = 4 * 60_000;
+let wsDownAt = 0;
+function updStale() {
+  const lastT = curBar?.t ?? bars1m[bars1m.length - 1]?.t;
+  const down = wsDownAt && Date.now() - wsDownAt > 4000;
+  const old = chartHistoryLoaded && lastT && Date.now() - lastT > STALE_BAR_MS;
+  $('stale').hidden = !(down || old);
+}
+setInterval(updStale, 2000);
+
 let ws = null;
 function connectWS() {
   ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}`);
   ws.onopen = () => {
     ws.send(JSON.stringify({ subscribe: [sym], timeframes: [60] }));
+    // Bars closed while disconnected were never sent; reload them.
+    if (wsDownAt) refreshChartSilent();
+    wsDownAt = 0;
+    updStale();
   };
   ws.onmessage = (e) => {
     const m = JSON.parse(e.data);
@@ -483,15 +620,19 @@ function connectWS() {
         clearTimeout(liveRedrawTimer);
         liveRedrawTimer = null;
       }
-      bars1m.push({
+      const closed = {
         t: m.bar.ts,
         o: m.bar.open,
         h: m.bar.high,
         l: m.bar.low,
         c: m.bar.close,
         v: m.bar.volume,
-      });
-      if (bars1m.length > MAX_BARS) bars1m.shift();
+      };
+      // The bar's high/low catches wicks that fell between price updates.
+      fireAlerts(takeCrossed(sym, closed.h, closed.l, closed.t));
+      const prevT = bars1m.length ? bars1m[bars1m.length - 1].t : -Infinity;
+      if (closed.t > prevT) bars1m.push(closed);
+      else if (closed.t === prevT) bars1m[bars1m.length - 1] = closed;
       curBar = null;
       lastP = m.bar.close;
       patchSidebarLivePrice(sym, lastP);
@@ -501,6 +642,7 @@ function connectWS() {
     }
   };
   ws.onclose = () => {
+    wsDownAt ||= Date.now();
     setTimeout(connectWS, 2000);
   };
   ws.onerror = () => ws.close();
@@ -520,46 +662,6 @@ function clamp() {
   autoScr = scrollOff === 0 && plotShiftX === 0;
 }
 
-function setVis(v) {
-  const total = displayBarCount() || 1;
-  targetVis = Math.max(10, v);
-  vis = Math.max(10, Math.min(total, v));
-  scrollOff = 0;
-  plotShiftX = 0;
-  autoScr = true;
-  syncVisLabel();
-  updSB();
-  invalidateOISlice();
-  scheduleRedraw();
-  if (vis >= total * 0.9 && loadedHours < 48) {
-    loadedHours = Math.min(48, loadedHours + 7);
-    loadMore();
-  }
-}
-
-function zoomVis(v) {
-  const total = displayBarCount() || 1;
-  const newVis = Math.max(10, Math.min(total, v));
-  targetVis = Math.max(10, v);
-  const delta = newVis - vis;
-  vis = newVis;
-  plotShiftX = 0;
-  if (!autoScr) scrollOff = Math.max(0, scrollOff - delta);
-  clamp();
-  syncVisLabel();
-  updSB();
-  invalidateOISlice();
-  scheduleRedraw();
-  if (vis >= total * 0.9 && loadedHours < 48) {
-    clearTimeout(loadMoreTimer);
-    loadMoreTimer = setTimeout(() => {
-      loadedHours = Math.min(48, loadedHours + 7);
-      loadMore();
-    }, 300);
-  }
-  scheduleSaveUiConfig();
-}
-
 /**
  * Change visible bar count while keeping the time slice under `canvasMouseX` stable
  * (same plot-X fraction before/after zoom).
@@ -571,49 +673,56 @@ function zoomVisAnchored(rawTargetVis, canvasMouseX) {
   const newVis = Math.max(10, Math.min(total, Math.round(rawTargetVis)));
   targetVis = Math.max(10, rawTargetVis);
 
-  if (n < 2) {
-    vis = newVis;
-    plotShiftX = 0;
-    clamp();
-    syncVisLabel();
-    updSB();
-    invalidateOISlice();
-    scheduleRedraw();
-    scheduleSaveUiConfig();
-    return;
-  }
-
-  const vis0 = Math.min(n, vis);
-  const end0 = n - scrollOff;
-  const st0 = Math.max(0, end0 - vis0);
-
-  const cW = W - pL - pR - CHART_PAD_R;
-  if (cW <= 1) {
-    zoomVis(rawTargetVis);
-    return;
-  }
-
-  const mx = Math.max(pL, Math.min(pL + cW, canvasMouseX));
-  const pFrac = Math.max(0, Math.min(1, (mx - pL - plotShiftX) / cW));
-  const st1 = Math.round(st0 + pFrac * vis0 - pFrac * newVis);
-  const stClamped = Math.max(0, Math.min(n - newVis, st1));
-
+  const cW = plotWidth();
+  const vis0 = Math.min(total, vis);
+  const pos0 = cW <= 1 ? 0 : scrollOff + (plotShiftX * vis0) / cW;
+  const pFrac = cW <= 1 ? 1 : Math.max(0, Math.min(1, (canvasMouseX - pL) / cW));
   vis = newVis;
-  scrollOff = n - stClamped - newVis;
-  plotShiftX = 0;
+  // Keep the bar under the pointer still, without opening a gap after the newest bar.
+  setScrollPos(Math.max(Math.min(0, pos0), pos0 + (1 - pFrac) * (vis0 - newVis)));
+  syncVisLabel();
+  scheduleSaveUiConfig();
+}
+
+function plotWidth() {
+  return W - pL - pR - CHART_PAD_R;
+}
+
+function pxPerBar() {
+  return Math.max(0.01, plotWidth() / Math.max(1, vis));
+}
+
+/** Bars shown by default: 1000 on a desktop chart, fewer when candles would be under ~2px. */
+function defaultVis() {
+  return W < 900 ? Math.max(90, Math.round(plotWidth() / 1.8)) : 1000;
+}
+
+/** Bars on screen = what was asked for, capped by what is loaded. */
+function fitVis() {
+  vis = Math.max(10, Math.min(displayBarCount() || targetVis, Math.round(targetVis)));
   clamp();
   syncVisLabel();
-  updSB();
-  invalidateOISlice();
-  scheduleRedraw();
-  if (vis >= total * 0.9 && loadedHours < 48) {
-    clearTimeout(loadMoreTimer);
-    loadMoreTimer = setTimeout(() => {
-      loadedHours = Math.min(48, loadedHours + 7);
-      loadMore();
-    }, 300);
+}
+
+/** Horizontal position in bars back from the newest one; fractional, negative = blank space after it. */
+function scrollPos() {
+  return scrollOff + plotShiftX / pxPerBar();
+}
+
+function setScrollPos(pos) {
+  const ppb = pxPerBar();
+  const maxS = Math.max(0, displayBarCount() - vis);
+  if (pos < 0) {
+    scrollOff = 0;
+    plotShiftX = Math.max(-Math.min(PLOT_SHIFT_MAX, plotWidth() * 0.5), pos * ppb);
+  } else {
+    const p = Math.min(maxS, pos);
+    scrollOff = Math.round(p);
+    plotShiftX = (p - scrollOff) * ppb;
   }
-  scheduleSaveUiConfig();
+  clamp();
+  updSB();
+  scheduleRedraw();
 }
 
 /** Normalize wheel deltas to ~pixel units so LINE/PAGE devices match trackpads. */
@@ -630,65 +739,24 @@ function wheelPixelDeltas(e) {
   return { dx, dy };
 }
 
-/** Let browser handle wheel when pointer is over a scrollable ancestor that can still move. */
-function nativeWheelAllowed(e) {
-  const { dx, dy } = wheelPixelDeltas(e);
-  let el = e.target.nodeType === Node.ELEMENT_NODE ? e.target : e.target.parentElement;
-  for (; el && el !== document.documentElement; el = el.parentElement) {
-    const st = getComputedStyle(el);
-    const oy = st.overflowY;
-    const ox = st.overflowX;
-    const yScroll =
-      (oy === 'auto' || oy === 'scroll' || oy === 'overlay') && el.scrollHeight > el.clientHeight + 1;
-    const xScroll =
-      (ox === 'auto' || ox === 'scroll' || ox === 'overlay') && el.scrollWidth > el.clientWidth + 1;
-    if (yScroll && dy !== 0) {
-      const maxY = el.scrollHeight - el.clientHeight;
-      const top = el.scrollTop;
-      if ((dy < 0 && top > 0.5) || (dy > 0 && top < maxY - 0.5)) return true;
-    }
-    if (xScroll && dx !== 0) {
-      const maxX = el.scrollWidth - el.clientWidth;
-      const left = el.scrollLeft;
-      if ((dx < 0 && left > 0.5) || (dx > 0 && left < maxX - 0.5)) return true;
-    }
-  }
-  return false;
-}
-
 cv.addEventListener(
   'wheel',
   (e) => {
     e.preventDefault();
-    const { dy } = wheelPixelDeltas(e);
-    if (dy === 0 && !e.shiftKey) return;
-    const r = cv.getBoundingClientRect();
-    const mx = e.clientX - r.left;
+    stopGlide();
+    const { dx, dy } = wheelPixelDeltas(e);
     if (e.shiftKey) {
-      const step = Math.max(1, Math.round(vis * 0.05));
-      const prevOff = scrollOff;
-      const mag = Math.min(6, Math.max(1, Math.round(Math.abs(dy) / 50)));
-      scrollOff = scrollOff + Math.sign(dy) * step * mag;
-      autoScr = false;
-      clamp();
-      updSB();
-      if (scrollOff !== prevOff) invalidateOISlice();
-      scheduleRedraw();
-    } else {
-      const dir = Math.sign(dy);
-      if (dir === 0) return;
-      const mag = Math.min(8, Math.max(1, Math.round(Math.abs(dy) / 48)));
-      const step = Math.max(2, Math.round(vis * 0.08));
-      zoomVisAnchored(vis + dir * step * mag, mx);
+      // Browsers may report shift+wheel as horizontal.
+      setScrollPos(Math.max(0, scrollPos() + ((dy || dx) / 100) * vis * 0.1));
+    } else if (Math.abs(dx) > Math.abs(dy)) {
+      setScrollPos(scrollPos() - dx / pxPerBar());
+    } else if (dy !== 0) {
+      // ctrlKey = trackpad pinch, which reports much smaller deltas.
+      const k = e.ctrlKey ? 0.01 : 0.0018;
+      const base = Math.abs(targetVis - vis) < 1 ? targetVis : vis;
+      const factor = Math.exp(Math.max(-240, Math.min(240, dy)) * k);
+      zoomVisAnchored(base * factor, e.clientX - cv.getBoundingClientRect().left);
     }
-  },
-  { passive: false }
-);
-document.addEventListener(
-  'wheel',
-  (e) => {
-    if (nativeWheelAllowed(e)) return;
-    e.preventDefault();
   },
   { passive: false }
 );
@@ -697,43 +765,9 @@ cv.addEventListener('contextmenu', (e) => {
   e.preventDefault();
 });
 
-cv.addEventListener('mousedown', (e) => {
-  const r = cv.getBoundingClientRect();
-  const my = e.clientY - r.top;
-  const mx = e.clientX - r.left;
-
-  if (e.button === 2) {
-    if (
-      lastLayout &&
-      mx >= lastLayout.pL &&
-      mx <= lastLayout.xRight &&
-      my > (lastLayout.ohlcTop ?? pT) + 4 &&
-      my < lastLayout.ohlcBottom - 4
-    ) {
-      priceZoomDrag = { sy: e.clientY, z0: priceYZoom };
-      e.preventDefault();
-      cv.style.cursor = 'ns-resize';
-    }
-    return;
-  }
-
-  if (e.button) return;
-
-  if (
-    annotDrawOn &&
-    !(e.altKey || e.metaKey) &&
-    !e.shiftKey &&
-    mx >= 0 &&
-    mx <= r.width &&
-    my >= 0 &&
-    my <= r.height
-  ) {
-    annotDrawing = { points: [{ x: mx, y: my }] };
-    e.preventDefault();
-    return;
-  }
-
-  if (ind.mirrorly && lastLayout?.pL != null) {
+/** Pin or unpin the Mirrorly / headline marker at a canvas point. */
+function toggleTipAt(mx, my, clientX, clientY) {
+  if (markersOn() && lastLayout?.pL != null) {
     const otop = lastLayout.ohlcTop ?? pT;
     const overOhlc =
       mx >= lastLayout.pL &&
@@ -753,10 +787,9 @@ cv.addEventListener('mousedown', (e) => {
         newsTipPinned = false;
         newsTipPinnedKey = '';
         hideNewsTip();
-        showMirrorlyTip(mh.row, mh.kind, e.clientX, e.clientY);
+        showMirrorlyTip(mh.row, mh.kind, clientX, clientY);
       }
-      e.preventDefault();
-      return;
+      return true;
     }
   }
 
@@ -780,11 +813,55 @@ cv.addEventListener('mousedown', (e) => {
         mirrorlyTipPinned = false;
         mirrorlyTipPinnedKey = '';
         hideMirrorlyTip();
-        showNewsTip(nhDown.title, nhDown.url, nhDown.macro, e.clientX, e.clientY);
+        showNewsTip(nhDown.title, nhDown.url, nhDown.macro, clientX, clientY);
       }
-      e.preventDefault();
-      return;
+      return true;
     }
+  }
+  return false;
+}
+
+/** Mouse press, or first finger down (`e.touch`). */
+function onPointerDown(e) {
+  stopGlide();
+  const r = cv.getBoundingClientRect();
+  const my = e.clientY - r.top;
+  const mx = e.clientX - r.left;
+
+  if (e.button === 2) {
+    if (
+      lastLayout &&
+      mx >= lastLayout.pL &&
+      mx <= lastLayout.xRight &&
+      my > (lastLayout.ohlcTop ?? pT) + 4 &&
+      my < lastLayout.ohlcBottom - 4
+    ) {
+      priceZoomDrag = { sy: e.clientY, z0: priceYZoom };
+      e.preventDefault();
+      cv.style.cursor = 'ns-resize';
+    }
+    return;
+  }
+
+  if (e.button) return;
+
+  drawCaptured =
+    !e.noDraw &&
+    !(e.altKey || e.metaKey || e.shiftKey) &&
+    mx >= 0 &&
+    mx <= r.width &&
+    my >= 0 &&
+    my <= r.height &&
+    drawings.pointerDown(mx, my, !!e.touch);
+  if (drawCaptured) {
+    e.preventDefault();
+    return;
+  }
+
+  // Touch opens tips on tap instead, so a drag can start on top of a marker.
+  if (!e.touch && toggleTipAt(mx, my, e.clientX, e.clientY)) {
+    e.preventDefault();
+    return;
   }
 
   const totalH = H - pT - pB;
@@ -794,14 +871,15 @@ cv.addEventListener('mousedown', (e) => {
     ? n * MIN_IND_BLOCK_PER_ROW + (n > 1 ? (n - 1) * PANEL_GAP : 0)
     : 0;
 
+  const slop = e.touch ? 12 : 6;
   if (lastLayout && n > 0) {
-    if (Math.abs(my - lastLayout.ohlcBottom) < 6) {
+    if (Math.abs(my - lastLayout.ohlcBottom) < slop) {
       resizeDrag = { type: 'ohlc', sy: e.clientY, sFrac: ohlcFrac, totalH, minInd, n };
       e.preventDefault();
       return;
     }
     for (let i = 0; i < lastLayout.panelDividers.length; i++) {
-      if (Math.abs(my - lastLayout.panelDividers[i]) < 5) {
+      if (Math.abs(my - lastLayout.panelDividers[i]) < slop - 1) {
         resizeDrag = {
           type: 'panel',
           sy: e.clientY,
@@ -851,15 +929,16 @@ cv.addEventListener('mousedown', (e) => {
       e.preventDefault();
       return;
     }
-    isDrag = true;
-    dragX0 = e.clientX;
-    dragOff0 = scrollOff;
-    plotShiftX0 = plotShiftX;
-    panScrollSnap = scrollOff;
-    cv.style.cursor = 'grabbing';
   }
-});
-window.addEventListener('mousemove', (e) => {
+  // Anywhere else, indicator panels included, drags the chart sideways.
+  if (mx < 0 || mx > r.width) return;
+  isDrag = true;
+  dragX0 = e.clientX;
+  dragPos0 = scrollPos();
+  cv.style.cursor = 'grabbing';
+}
+
+function onPointerMove(e) {
   if (priceZoomDrag) {
     const dy = e.clientY - priceZoomDrag.sy;
     let z = priceZoomDrag.z0 * Math.exp(dy * PRICE_ZOOM_SENS);
@@ -896,33 +975,12 @@ window.addEventListener('mousemove', (e) => {
     );
     scheduleRedraw();
   } else if (isDrag) {
-    const ppb = (W - pL - pR - CHART_PAD_R) / vis;
-    const dx = e.clientX - dragX0;
-    const virt = dragOff0 + dx / ppb;
-    const t = displayBarCount();
-    const maxS = Math.max(0, t - vis);
-    if (virt < 0 && dragOff0 === 0) {
-      scrollOff = 0;
-      plotShiftX = Math.max(-PLOT_SHIFT_MAX, Math.min(PLOT_SHIFT_MAX, plotShiftX0 + dx));
-    } else {
-      scrollOff = Math.min(maxS, Math.max(0, Math.round(virt)));
-      plotShiftX = 0;
-    }
-    clamp();
-    updSB();
-    if (scrollOff !== panScrollSnap) {
-      panScrollSnap = scrollOff;
-      invalidateOISlice();
-    }
+    setScrollPos(dragPos0 + (e.clientX - dragX0) / pxPerBar());
   }
   const r = cv.getBoundingClientRect();
   mouseX = e.clientX - r.left;
   mouseY = e.clientY - r.top;
-  if (annotDrawing) {
-    const pts = annotDrawing.points;
-    const last = pts[pts.length - 1];
-    if (Math.hypot(mouseX - last.x, mouseY - last.y) >= ANNOT_MIN_DIST) pts.push({ x: mouseX, y: mouseY });
-  }
+  const drawMoved = drawings.pointerMove(mouseX, mouseY);
   showXH = mouseX >= 0 && mouseX <= r.width && mouseY >= 0 && mouseY <= r.height;
   if (!isDrag && !resizeDrag && !plotShiftDrag && !priceZoomDrag) {
     const my = e.clientY - r.top;
@@ -934,7 +992,7 @@ window.addEventListener('mousemove', (e) => {
       my < lastLayout.ohlcBottom - 4;
     const mlOhlcTop = lastLayout?.ohlcTop ?? pT;
     const mlNear =
-      ind.mirrorly &&
+      markersOn() &&
       lastLayout?.pL != null &&
       mouseX >= lastLayout.pL &&
       mouseX <= lastLayout.xRight &&
@@ -953,7 +1011,6 @@ window.addEventListener('mousemove', (e) => {
       if (Math.abs(my - lastLayout.ohlcBottom) < 6) cv.style.cursor = 'ns-resize';
       else if (lastLayout.panelDividers.some((y) => Math.abs(my - y) < 5)) cv.style.cursor = 'ns-resize';
       else if (mlNear || nhNear) cv.style.cursor = 'pointer';
-      else if (annotDrawOn) cv.style.cursor = 'crosshair';
       else if (onPriceRuler) cv.style.cursor = 'ns-resize';
       else if (
         e.shiftKey &&
@@ -965,7 +1022,7 @@ window.addEventListener('mousemove', (e) => {
         cv.style.cursor = 'ns-resize';
       else if (my < lastLayout.ohlcBottom - 4)
         cv.style.cursor = e.altKey || e.metaKey ? 'grab' : 'crosshair';
-      else cv.style.cursor = annotDrawOn ? 'crosshair' : 'default';
+      else cv.style.cursor = 'default';
     } else if (mlNear || nhNear) cv.style.cursor = 'pointer';
     else if (onPriceRuler) cv.style.cursor = 'ns-resize';
     else if (
@@ -977,10 +1034,12 @@ window.addEventListener('mousemove', (e) => {
       mouseX <= lastLayout.xRight
     )
       cv.style.cursor = 'ns-resize';
-    else cv.style.cursor = annotDrawOn ? 'crosshair' : e.altKey || e.metaKey ? 'grab' : 'crosshair';
+    else cv.style.cursor = e.altKey || e.metaKey ? 'grab' : 'crosshair';
+    const drawCursor = !e.touch && cv.style.cursor !== 'ns-resize' ? drawings.cursor(mouseX, mouseY) : null;
+    if (drawCursor) cv.style.cursor = drawCursor;
   }
 
-  if (ind.mirrorly && lastLayout?.pL != null) {
+  if (markersOn() && lastLayout?.pL != null) {
     const my2 = mouseY;
     const otop = lastLayout.ohlcTop ?? pT;
     const overOhlc =
@@ -1046,21 +1105,13 @@ window.addEventListener('mousemove', (e) => {
     prevMouseCanvasX = rx;
     prevMouseCanvasY = ry;
   }
-  if (resizeDrag || isDrag || plotShiftDrag || priceZoomDrag || annotDrawing) scheduleRedraw();
+  if (resizeDrag || isDrag || plotShiftDrag || priceZoomDrag || drawMoved) scheduleRedraw();
   else if (xhChanged) scheduleRedraw();
   else if (showXH && moved) scheduleRedraw();
-});
-window.addEventListener('mouseup', () => {
-  if (annotDrawing) {
-    const pts = annotDrawing.points;
-    if (pts.length >= 2) annotStrokes.push({ points: pts.slice() });
-    else if (pts.length === 1) {
-      const p = pts[0];
-      annotStrokes.push({ points: [p, { x: p.x + 1, y: p.y }] });
-    }
-    annotDrawing = null;
-    scheduleRedraw();
-  }
+}
+
+function onPointerUp() {
+  drawings.pointerUp();
   if (resizeDrag) scheduleSaveUiConfig();
   if (resizeDrag || isDrag || plotShiftDrag || priceZoomDrag) scheduleRedraw();
   if (resizeDrag) resizeDrag = null;
@@ -1077,61 +1128,261 @@ window.addEventListener('mouseup', () => {
     isDrag = false;
     cv.style.cursor = 'crosshair';
   }
-});
-cv.addEventListener('dblclick', () => {
+}
+
+cv.addEventListener('mousedown', onPointerDown);
+window.addEventListener('mousemove', onPointerMove);
+window.addEventListener('mouseup', onPointerUp);
+
+function resetView() {
+  stopGlide();
   scrollOff = 0;
-  autoScr = true;
-  vis = 1000;
-  targetVis = 1000;
   plotShiftX = 0;
+  targetVis = defaultVis();
+  fitVis();
   priceYZoom = 1;
   newsTipPinned = false;
   newsTipPinnedKey = '';
   hideNewsTip();
-  syncVisLabel();
   updSB();
-  invalidateOISlice();
   scheduleSaveUiConfig();
   scheduleRedraw();
+}
+cv.addEventListener('dblclick', (e) => {
+  const r = cv.getBoundingClientRect();
+  if (!drawings.dblclick(e.clientX - r.left, e.clientY - r.top)) resetView();
 });
 cv.addEventListener('mouseleave', () => {
   showXH = false;
   prevShowXH = false;
   if (!mirrorlyTipPinned) hideMirrorlyTip();
   if (!newsTipPinned) hideNewsTip();
-  if (annotDrawing) {
-    annotDrawing = null;
-    scheduleRedraw();
-  } else scheduleRedraw();
+  scheduleRedraw();
 });
 cv.style.cursor = 'crosshair';
+
+let glideRaf = 0;
+function stopGlide() {
+  if (glideRaf) cancelAnimationFrame(glideRaf);
+  glideRaf = 0;
+}
+
+/** Keep panning after a flick, slowing down; `v` in px per ms. */
+function glide(v) {
+  let last = performance.now();
+  const step = (now) => {
+    const dt = Math.max(0, Math.min(40, now - last));
+    last = now;
+    const before = scrollPos();
+    const want = before + (v * dt) / pxPerBar();
+    setScrollPos(Math.max(0, want));
+    v *= Math.exp(-dt / 300);
+    const hitEnd = Math.abs(scrollPos() - want) > 1e-3;
+    glideRaf = Math.abs(v) > 0.02 && !hitEnd ? requestAnimationFrame(step) : 0;
+  };
+  glideRaf = requestAnimationFrame(step);
+}
+
+/**
+ * Touch: drag pans (with glide), pinch zooms, long-press shows the crosshair (then drag moves it,
+ * tap hides it), double-tap resets, tap opens a marker. Axis, dividers and ink reuse the mouse code.
+ */
+const LONG_PRESS_MS = 350;
+const TAP_SLOP = 8;
+const touch = { mode: '', draw: false, x0: 0, y0: 0, mx0: 0, my0: 0, moved: false, timer: 0, trail: [], tapT: 0, tapX: 0, tapY: 0, d0: 1, px: 0, vis0: 0 };
+
+const touchEvt = (t) => ({
+  touch: true,
+  button: 0,
+  clientX: t.clientX,
+  clientY: t.clientY,
+  target: cv,
+  preventDefault() {},
+});
+
+function pinchOf(e) {
+  const [a, b] = e.touches;
+  return {
+    d: Math.max(20, Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY)),
+    x: (a.clientX + b.clientX) / 2 - cv.getBoundingClientRect().left,
+  };
+}
+
+function setCrosshair(on) {
+  showXH = on;
+  prevShowXH = on;
+  scheduleRedraw();
+}
+
+function beginOneFinger(t, isTapCandidate) {
+  touch.x0 = t.clientX;
+  touch.y0 = t.clientY;
+  touch.moved = !isTapCandidate;
+  touch.trail = [{ x: t.clientX, t: performance.now() }];
+  touch.draw = false;
+  if (showXH && !drawings.toolActive()) {
+    touch.mode = 'cross';
+    touch.mx0 = mouseX;
+    touch.my0 = mouseY;
+    return;
+  }
+  touch.mode = 'drag';
+  // The finger left over from a pinch pans; it must not start or move a drawing.
+  onPointerDown({ ...touchEvt(t), noDraw: !isTapCandidate });
+  touch.draw = drawCaptured;
+  if (!isDrag || !isTapCandidate) return;
+  touch.timer = setTimeout(() => {
+    onPointerUp();
+    const r = cv.getBoundingClientRect();
+    touch.mode = 'cross';
+    touch.moved = true;
+    touch.mx0 = mouseX = touch.x0 - r.left;
+    touch.my0 = mouseY = touch.y0 - r.top;
+    setCrosshair(true);
+  }, LONG_PRESS_MS);
+}
+
+cv.addEventListener(
+  'touchstart',
+  (e) => {
+    e.preventDefault(); // also stops the browser from synthesising mouse events
+    if (document.activeElement && document.activeElement !== document.body) document.activeElement.blur();
+    clearTimeout(touch.timer);
+    stopGlide();
+    if (e.touches.length === 1) {
+      beginOneFinger(e.touches[0], true);
+    } else if (e.touches.length === 2) {
+      drawings.cancelGesture();
+      onPointerUp();
+      const p = pinchOf(e);
+      touch.mode = 'pinch';
+      touch.moved = true;
+      touch.d0 = p.d;
+      touch.px = p.x;
+      touch.vis0 = vis;
+    }
+  },
+  { passive: false }
+);
+
+cv.addEventListener(
+  'touchmove',
+  (e) => {
+    e.preventDefault();
+    if (touch.mode === 'pinch') {
+      if (e.touches.length < 2) return;
+      const p = pinchOf(e);
+      setScrollPos(scrollPos() + (p.x - touch.px) / pxPerBar());
+      touch.px = p.x;
+      zoomVisAnchored((touch.vis0 * touch.d0) / p.d, p.x);
+      return;
+    }
+    const t = e.touches[0];
+    if (!t || !touch.mode) return;
+    if (!touch.moved) {
+      // Drawing follows the finger from the first pixel; panning waits until it is clearly not a tap.
+      if (!touch.draw && Math.hypot(t.clientX - touch.x0, t.clientY - touch.y0) < TAP_SLOP) return;
+      touch.moved = true;
+      clearTimeout(touch.timer);
+    }
+    if (touch.mode === 'cross') {
+      // Move relative to the finger so it does not cover the point being read.
+      mouseX = Math.max(pL, Math.min(W - pR - CHART_PAD_R, touch.mx0 + t.clientX - touch.x0));
+      mouseY = Math.max(pT, Math.min(H - pB, touch.my0 + t.clientY - touch.y0));
+      scheduleRedraw();
+      return;
+    }
+    touch.trail.push({ x: t.clientX, t: performance.now() });
+    if (touch.trail.length > 6) touch.trail.shift();
+    onPointerMove(touchEvt(t));
+    showXH = false;
+    prevShowXH = false;
+  },
+  { passive: false }
+);
+
+function endTouch(e) {
+  clearTimeout(touch.timer);
+  if (e.touches.length) {
+    // One finger left after a pinch: carry on panning from where it is.
+    if (e.touches.length === 1 && touch.mode === 'pinch') beginOneFinger(e.touches[0], false);
+    return;
+  }
+  const { mode, moved, trail, draw: drew } = touch;
+  touch.draw = false;
+  if (e.type === 'touchcancel') drawings.cancelGesture();
+  const panned = mode === 'drag' && isDrag && moved;
+  touch.mode = '';
+  onPointerUp();
+  if (e.type === 'touchcancel') return;
+
+  const now = performance.now();
+  if (panned) {
+    const from = trail.find((p) => now - p.t < 100);
+    const lastPt = trail[trail.length - 1];
+    if (from && lastPt.t > from.t && now - lastPt.t < 60) {
+      const v = (lastPt.x - from.x) / (lastPt.t - from.t);
+      if (Math.abs(v) > 0.2) glide(Math.max(-4, Math.min(4, v)));
+    }
+    return;
+  }
+  if (moved || drew) return;
+
+  if (mode !== 'cross') {
+    const r0 = cv.getBoundingClientRect();
+    if (drawings.tap(touch.x0 - r0.left, touch.y0 - r0.top)) {
+      touch.tapT = 0;
+      return;
+    }
+  }
+
+  if (now - touch.tapT < 300 && Math.hypot(touch.x0 - touch.tapX, touch.y0 - touch.tapY) < 30) {
+    touch.tapT = 0;
+    setCrosshair(false);
+    resetView();
+    return;
+  }
+  touch.tapT = now;
+  touch.tapX = touch.x0;
+  touch.tapY = touch.y0;
+  if (mode === 'cross') {
+    setCrosshair(false);
+    return;
+  }
+  const r = cv.getBoundingClientRect();
+  if (!toggleTipAt(touch.x0 - r.left, touch.y0 - r.top, touch.x0, touch.y0)) unpinTips();
+}
+cv.addEventListener('touchend', endTouch);
+cv.addEventListener('touchcancel', endTouch);
+
+function unpinTips() {
+  mirrorlyTipPinned = false;
+  mirrorlyTipPinnedKey = '';
+  newsTipPinned = false;
+  newsTipPinnedKey = '';
+  hideMirrorlyTip();
+  hideNewsTip();
+}
 
 let sbD = false,
   sbX0 = 0,
   sbO0 = 0;
-$sbt.addEventListener('mousedown', (e) => {
+$sbt.addEventListener('pointerdown', (e) => {
   e.stopPropagation();
+  stopGlide();
+  $sbt.setPointerCapture(e.pointerId);
   sbD = true;
   sbX0 = e.clientX;
-  sbO0 = scrollOff;
-  sbScrollSnap = scrollOff;
+  sbO0 = scrollPos();
 });
-window.addEventListener('mousemove', (e) => {
+$sbt.addEventListener('pointermove', (e) => {
   if (!sbD) return;
   const t = displayBarCount();
   if (t <= vis) return;
-  scrollOff = sbO0 - Math.round((e.clientX - sbX0) / ($sbw.clientWidth / (t - vis)));
-  clamp();
-  updSB();
-  if (scrollOff !== sbScrollSnap) {
-    sbScrollSnap = scrollOff;
-    invalidateOISlice();
-  }
-  scheduleRedraw();
+  const travel = Math.max(1, $sbw.clientWidth - $sbt.clientWidth);
+  setScrollPos(Math.max(0, sbO0 - ((e.clientX - sbX0) * (t - vis)) / travel));
 });
-window.addEventListener('mouseup', () => {
-  sbD = false;
-});
+for (const ev of ['pointerup', 'pointercancel']) $sbt.addEventListener(ev, () => (sbD = false));
 
 function updSB() {
   const t = displayBarCount();
@@ -1148,38 +1399,33 @@ function updSB() {
   $sbt.style.left = (mo > 0 ? (1 - scrollOff / mo) * ml : 0) + 'px';
 }
 
-function getOI(shown) {
-  const key =
-    shown.length +
-    ':' +
-    shown[0]?.t +
-    ':' +
-    scrollOff +
-    ':' +
-    [...exOn].join(',') +
-    ':' +
-    ind.split;
-  if (key === cacheKey && cachedOI) return cachedOI;
-  cacheKey = key;
-  cachedOI = computeOIForSlice(shown, oiRaw, exOn);
-  return cachedOI;
-}
-
 /** Right: price labels + gap so last candle / wick is not flush to the axis */
 const pR = 64;
 const CHART_PAD_R = 14;
 const pL = 4;
 const pT = 6;
-const pB = 18;
+/** Time labels; on wider screens the scrollbar sits below them. */
+let pB = 18;
+
+/** Smallest 1/2/5 x 10^n that is at least `raw`. */
+function niceStep(raw) {
+  const p = 10 ** Math.floor(Math.log10(raw));
+  return ([1, 2, 5].find((m) => m * p >= raw) ?? 10) * p;
+}
+
+function fmtHM(d) {
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
 
 function draw() {
+  if (!cv.clientWidth) return;
   ctx.fillStyle = chartTheme.bg;
   ctx.fillRect(0, 0, W, H);
   const ext1m = ext1mSeries();
   const all = displayAllFromExt(ext1m);
   if (!all.length) {
     ctx.fillStyle = chartTheme.loading;
-    ctx.font = "500 12px 'DM Sans', system-ui, sans-serif";
+    ctx.font = "500 12px -apple-system,BlinkMacSystemFont,'Segoe UI','Trebuchet MS',Roboto,Ubuntu,sans-serif";
     ctx.textAlign = 'center';
     const wsOpen = ws && ws.readyState === 1;
     let msg;
@@ -1234,8 +1480,7 @@ function draw() {
 
   if (ind.osc || ind.rev || ind.vrng) ensureOscDerived(all, tf);
 
-  const oiFull1m = getOIFull1m(ext1m);
-  const oiData = tf <= 60 ? getOI(shown) : getOIDisplayTf(shown, ext1m);
+  const activeEx = [...exOn];
   const xRight = W - pR - CHART_PAD_R;
   /** Clip width for stacked indicators: includes right gutter so drawLine hi/lo labels survive clipping. */
   const indClipW = W - pL - 2;
@@ -1257,37 +1502,45 @@ function draw() {
   const wkW = Math.max(1.2, Math.min(bW * 0.19, 2.35));
   const toX = (i) => pL + i * cw + cw / 2 + plotShiftX;
   const toY = (p) => pT + (1 - (p - lo) / pRn) * ohlcH;
+  /** Bar under the crosshair, or -1. */
+  let xhI = showXH && !isDrag && mouseX >= pL && mouseX <= xRight ? Math.floor((mouseX - pL - plotShiftX) / cw) : -1;
+  if (xhI >= shown.length) xhI = -1;
 
-  drawHorizontalGridBands(ctx, pL, xRight, pT, ohlcH, 4);
-  for (let i = 0; i <= 4; i++) {
-    const y = pT + (i / 4) * ohlcH;
+  // Price axis at round numbers, skipping any label the live-price tag would cover.
+  const tick = niceStep(pRn / Math.max(2, ohlcH / 62));
+  const tagY = lastP != null ? toY(lastP) : -99;
+  ctx.font = "10px -apple-system,BlinkMacSystemFont,'Segoe UI','Trebuchet MS',Roboto,Ubuntu,sans-serif";
+  ctx.textAlign = 'left';
+  ctx.lineWidth = 1;
+  for (let k = Math.ceil(lo / tick); k * tick <= hi; k++) {
+    const y = toY(k * tick);
+    ctx.strokeStyle = chartTheme.grid;
+    ctx.beginPath();
+    ctx.moveTo(pL, y);
+    ctx.lineTo(xRight, y);
+    ctx.stroke();
+    if (y < pT + 5 || y > pT + ohlcH - 3 || Math.abs(y - tagY) < 13) continue;
     ctx.fillStyle = chartTheme.gridText;
-    ctx.font = "9px 'IBM Plex Mono',monospace";
-    ctx.textAlign = 'left';
-    ctx.fillText(fP(hi - (i / 4) * pRn), xRight + 3, y + 3);
+    ctx.fillText(fP(k * tick), xRight + 3, y + 3);
   }
   drawVerticalGrid(ctx, pL, xRight, pT, pT + ohlcH);
 
   ctx.fillStyle = chartTheme.gridText;
-  ctx.font = "9px 'IBM Plex Mono',monospace";
+  ctx.font = "10px -apple-system,BlinkMacSystemFont,'Segoe UI','Trebuchet MS',Roboto,Ubuntu,sans-serif";
   ctx.textAlign = 'center';
-  let lastLabel = -1;
-  for (let i = 0; i < shown.length; i++) {
+  // Label step: the smallest round interval that leaves room for the text.
+  const stepMin = [5, 15, 30, 60, 120, 240, 480, 720, 1440, 2880, 5760, 10080].find((s) => ((s * 60) / tf) * cw >= 58) ?? 20160;
+  const tzMs = new Date(shown[shown.length - 1].t).getTimezoneOffset() * 60000;
+  const slotOf = (t) => Math.floor((t - tzMs) / (stepMin * 60000));
+  let lastX = -Infinity;
+  for (let i = 1; i < shown.length; i++) {
+    if (slotOf(shown[i].t) === slotOf(shown[i - 1].t)) continue;
+    const x = toX(i);
+    if (x < pL + 14 || x > xRight || x - lastX < 40) continue;
+    lastX = x;
     const d = new Date(shown[i].t);
-    const h = d.getHours();
-    const m = d.getMinutes();
-    const interval = tf >= 300 ? 360 : tf >= 60 ? 120 : 30;
-    const totalMin = h * 60 + m;
-    const slot = Math.floor(totalMin / interval);
-    if (slot === lastLabel) continue;
-    if (tf >= 300) {
-      if (m % 30 !== 0) continue;
-    } else if (tf >= 60) {
-      if (m >= 5) continue;
-    } else if (m >= 1) continue;
-    lastLabel = slot;
-    const lbl = h === 0 && m < 5 ? `${d.getMonth() + 1}/${d.getDate()}` : `${h}`.padStart(2, '0') + ':00';
-    ctx.fillText(lbl, toX(i), H - pB + 10);
+    const day = slotOf(shown[i].t) * stepMin % 1440 === 0;
+    ctx.fillText(day ? `${d.getMonth() + 1}/${d.getDate()}` : fmtHM(d), x, H - pB + 11);
   }
 
   ctx.save();
@@ -1384,12 +1637,8 @@ function draw() {
       if (sniperBars.length >= SNIPER_MIN) {
         const sk = 'sn:' + tf + ':' + extSt + ':' + end + ':' + scrollOff + ':' + (sniperBars[0]?.t || 0);
         if (sk !== sniperCache.k) {
-          const oiS =
-            tf <= 60
-              ? computeOIForSlice(sniperBars, oiRaw, exOn)
-              : getOIDisplayTf(sniperBars, ext1m);
           sniperCache.k = sk;
-          sniperCache.sig = computeSniper(sniperBars, oiS.agg);
+          sniperCache.sig = computeSniper(sniperBars, getOIDisp(ext1m, all).agg.slice(extSt, end));
           sniperCache.extSt = extSt;
         }
         const sig = sniperCache.sig;
@@ -1527,6 +1776,7 @@ function draw() {
     const tLo = shown[0].t - barMs * TIME_X_EXTRAP_BARS;
     /** Wall-clock ceiling so Telegram “now” is not dropped when the last bar open lags real time. */
     const tHi = Math.max(lastT + barMs * TIME_X_EXTRAP_BARS, Date.now() + 60_000);
+    const lineXs = [];
     for (const it of newsItems) {
       const tMs = Number(it.t);
       if (!Number.isFinite(tMs) || tMs < tLo || tMs > tHi) continue;
@@ -1535,10 +1785,14 @@ function draw() {
       const xU = mirrorlyXAt(tf, shown, tMs, toX, cw);
       if (xU == null) continue;
       const x = Math.max(pL, Math.min(xRight, xU));
-      ctx.beginPath();
-      ctx.moveTo(x, yTickTop);
-      ctx.lineTo(x, yBotLn);
-      ctx.stroke();
+      // Full-height lines only where there is room; on 1h a day of headlines would be a solid block.
+      if (lineXs.every((v) => Math.abs(v - x) >= 12)) {
+        lineXs.push(x);
+        ctx.beginPath();
+        ctx.moveTo(x, yTickTop);
+        ctx.lineTo(x, yBotLn);
+        ctx.stroke();
+      }
       ctx.fillStyle = chartTheme.newsTick;
       ctx.beginPath();
       ctx.moveTo(x - 3, yTickTop);
@@ -1559,7 +1813,8 @@ function draw() {
     ctx.setLineDash([]);
   }
 
-  if (ind.mirrorly && mirrorlyRows.length) {
+  const markRows = markerRows();
+  if (markRows.length) {
     mirrorlyHits.length = 0;
     const cw = (xRight - pL) / Math.max(1, v);
     const xFor = (tMs) => mirrorlyXAt(tf, shown, tMs, toX, cw);
@@ -1568,7 +1823,8 @@ function draw() {
     const yClampM = (y) => Math.max(pT + MR + 5, Math.min(pT + ohlcH - MR - 5, y));
     ctx.save();
     ctx.globalAlpha = 0.62;
-    for (const row of mirrorlyRows) {
+    for (const row of markRows) {
+      const isCohort = row.source === 'hyperdash';
       const sideTint = row.side === 'short' ? chartTheme.mirrorlyShort : chartTheme.mirrorlyLong;
       const openMs = Date.parse(row.opened);
       if (Number.isNaN(openMs)) continue;
@@ -1576,15 +1832,18 @@ function draw() {
       if (xO == null || xO < pL || xO > xRight) continue;
       const barE = mirrorlyBarForTime(tf, shown, openMs);
       const yPriceE = toY(row.entryPrice);
-      const yLowE = barE ? toY(barE.l) : yPriceE;
-      const yE = yClampM(yLowE + MR + bubGap + mirrorlySidJit(row.positionId, 'en') * 0.35);
+      // Shorts sit above the bar, longs below it.
+      const up = row.side === 'short' ? -1 : 1;
+      const yLowE = barE ? toY(up < 0 ? barE.h : barE.l) : yPriceE;
+      const yE = yClampM(yLowE + up * (MR + bubGap + mirrorlySidJit(row.positionId, 'en') * 0.35));
       ctx.strokeStyle = chartTheme.mirrorlyStem;
       ctx.lineWidth = 1;
       ctx.beginPath();
       ctx.moveTo(xO, yE);
       ctx.lineTo(xO, yClampM(yLowE));
       ctx.stroke();
-      drawMirrorlyExchangeDisc(ctx, xO, yE, row.exchangeRef, sideTint, false, MR);
+      if (isCohort) drawCohortDisc(ctx, xO, yE, row.cohort, sideTint, false, MR);
+      else drawMirrorlyExchangeDisc(ctx, xO, yE, row.exchangeRef, sideTint, false, MR);
       mirrorlyHits.push({ cx: xO, cy: yE, row, kind: 'entry' });
 
       if (row.closed) {
@@ -1595,9 +1854,9 @@ function draw() {
             const pxC = mirrorlyPriceAtTime(shown, closeMs);
             const yPriceX = pxC != null ? toY(pxC) : yPriceE;
             const barX = mirrorlyBarForTime(tf, shown, closeMs);
-            const yLowX = barX ? toY(barX.l) : yPriceX;
-            let yX = yClampM(yLowX + MR + bubGap + mirrorlySidJit(row.positionId, 'ex') * 0.35);
-            if (Math.abs(xO - xC) < 22 && Math.abs(yE - yX) < 12) yX = yClampM(yX + 14);
+            const yLowX = barX ? toY(up < 0 ? barX.h : barX.l) : yPriceX;
+            let yX = yClampM(yLowX + up * (MR + bubGap + mirrorlySidJit(row.positionId, 'ex') * 0.35));
+            if (Math.abs(xO - xC) < 22 && Math.abs(yE - yX) < 12) yX = yClampM(yX + up * 14);
             ctx.strokeStyle = chartTheme.mirrorlyStem;
             ctx.lineWidth = 1;
             ctx.setLineDash([2, 3]);
@@ -1606,7 +1865,8 @@ function draw() {
             ctx.lineTo(xC, yClampM(yLowX));
             ctx.stroke();
             ctx.setLineDash([]);
-            drawMirrorlyExchangeDisc(ctx, xC, yX, row.exchangeRef, chartTheme.mirrorlyExit, true, MR);
+            if (isCohort) drawCohortDisc(ctx, xC, yX, row.cohort, chartTheme.mirrorlyExit, true, MR);
+            else drawMirrorlyExchangeDisc(ctx, xC, yX, row.exchangeRef, chartTheme.mirrorlyExit, true, MR);
             mirrorlyHits.push({ cx: xC, cy: yX, row, kind: 'exit' });
           }
         }
@@ -1654,7 +1914,10 @@ function draw() {
 
   if (lastP != null && lastP >= lo && lastP <= hi) {
     const y = toY(lastP);
-    ctx.strokeStyle = chartTheme.priceLine;
+    // Themes without a fixed tag colour tint it by the forming candle, as TradingView does.
+    const lastBar = shown[shown.length - 1];
+    const tagCol = lastBar && lastBar.c < lastBar.o ? chartTheme.bear : chartTheme.bull;
+    ctx.strokeStyle = chartTheme.priceLine ?? tagCol;
     ctx.lineWidth = 0.5;
     ctx.setLineDash([3, 3]);
     ctx.beginPath();
@@ -1662,13 +1925,37 @@ function draw() {
     ctx.lineTo(xRight, y);
     ctx.stroke();
     ctx.setLineDash([]);
-    const tw = ctx.measureText(fP(lastP)).width + 6;
-    ctx.fillStyle = chartTheme.priceTagBg;
-    ctx.fillRect(xRight, y - 6, tw + 3, 12);
+    ctx.font = "bold 10px -apple-system,BlinkMacSystemFont,'Segoe UI','Trebuchet MS',Roboto,Ubuntu,sans-serif";
+    const tw = ctx.measureText(fP(lastP)).width + 2;
+    ctx.fillStyle = chartTheme.priceTagBg ?? tagCol;
+    ctx.fillRect(xRight, y - 7, tw + 3, 14);
     ctx.fillStyle = chartTheme.priceTagText;
-    ctx.font = "bold 8px 'IBM Plex Mono',monospace";
     ctx.textAlign = 'left';
     ctx.fillText(fP(lastP), xRight + 2, y + 3);
+  }
+
+  if (chartHistoryLoaded && bars1m.length && !Object.values(oiRaw).some((r) => r.length)) {
+    ctx.fillStyle = chartTheme.gridText;
+    ctx.font = "11px -apple-system,BlinkMacSystemFont,'Segoe UI','Trebuchet MS',Roboto,Ubuntu,sans-serif";
+    ctx.textAlign = 'left';
+    ctx.fillText('No open interest data for this market', pL + 8, pT + ohlcH - 10);
+  }
+
+  for (const a of alertsFor(sym)) {
+    if (a.price < lo || a.price > hi) continue;
+    const y = toY(a.price);
+    ctx.strokeStyle = chartTheme.oscLine;
+    ctx.lineWidth = 1;
+    ctx.setLineDash([6, 4]);
+    ctx.beginPath();
+    ctx.moveTo(pL, y);
+    ctx.lineTo(xRight, y);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle = chartTheme.oscLine;
+    ctx.font = "600 10px -apple-system,BlinkMacSystemFont,'Segoe UI','Trebuchet MS',Roboto,Ubuntu,sans-serif";
+    ctx.textAlign = 'left';
+    ctx.fillText(`ALERT ${fP(a.price)}`, pL + 4, y - 3);
   }
 
   const oscFull = ind.osc ? oscCache.arr : null;
@@ -1695,9 +1982,16 @@ function draw() {
       const col = s === 'netlongs' ? GLOW : EMBER;
       const fill = s === 'netlongs' ? chartTheme.longFill : chartTheme.shortFill;
       ctx.fillStyle = col;
-      ctx.font = "600 7px 'IBM Plex Mono',monospace";
+      ctx.font = "600 9px -apple-system,BlinkMacSystemFont,'Segoe UI','Trebuchet MS',Roboto,Ubuntu,sans-serif";
       ctx.textAlign = 'left';
       ctx.fillText(s === 'netlongs' ? 'NET LONGS' : 'NET SHORTS', pL + 3, py + 7);
+      if (xhI >= 0) {
+        const at = ind.split
+          ? activeEx.map((ex) => `${EX_SHORT[ex]} ${fSignedN(getNetLS(ext1m, all, mode, ex)[st + xhI])}`).join('  ')
+          : fSignedN(getNetLS(ext1m, all, mode)[st + xhI]);
+        ctx.fillStyle = chartTheme.crosshairLabelText;
+        ctx.fillText(at, pL + 72, py + 7);
+      }
 
       ctx.save();
       ctx.beginPath();
@@ -1706,11 +2000,8 @@ function draw() {
 
       if (ind.split) {
         const series = [];
-        for (const ex of oiFull1m.activeEx) {
-          const exOi = oiFull1m.perEx[ex];
-          if (!exOi) continue;
-          const cum1m = cumNetLS(exOi, ext1m, mode);
-          const vals = downsampleCumToTf(cum1m, ext1m, shown, tf);
+        for (const ex of activeEx) {
+          const vals = getNetLS(ext1m, all, mode, ex).slice(st, end);
           const { toY: ty, last: lst } = linePanelScale(vals, dT, pH);
           let ly = Math.max(dT + 8, Math.min(dT + pH - 2, ty(lst) + 3));
           series.push({ ex, vals, ly });
@@ -1738,42 +2029,26 @@ function draw() {
           );
         }
       } else {
-        const cum1m = cumNetLSMulti(oiFull1m.perEx, oiFull1m.activeEx, ext1m, mode);
-        const vals = downsampleCumToTf(cum1m, ext1m, shown, tf);
+        const vals = getNetLS(ext1m, all, mode).slice(st, end);
         drawLine(ctx, vals, dT, pH, pL, xRight, toX, col, fill, 0.8);
       }
       ctx.restore();
     }
 
     if (s === 'oi') {
-      let gBounds;
-      let perExForBounds;
-      if (tf <= 60) {
-        gBounds = oiAbsBoundsFromAgg(oiFull1m.agg);
-        perExForBounds = oiFull1m.perEx;
-      } else {
-        const perExDispAll = aggregatePerExOiToTf(
-          oiFull1m.perEx,
-          ext1m,
-          all,
-          oiFull1m.activeEx,
-          tf
-        );
-        const aggAll = sumPerExToAgg(perExDispAll, oiFull1m.activeEx, all.length);
-        gBounds = oiAbsBoundsFromAgg(aggAll);
-        perExForBounds = perExDispAll;
-      }
+      const disp = getOIDisp(ext1m, all);
+      const oiAgg = disp.agg.slice(st, end);
+      const gBounds = oiAbsBoundsFromAgg(disp.agg);
       if (gBounds)
-        oiPanelHud = { dT, pH, base: 0, hi: gBounds.hi, lo: gBounds.lo, agg: oiData.agg };
+        oiPanelHud = { dT, pH, base: 0, hi: gBounds.hi, lo: gBounds.lo, agg: oiAgg };
       ctx.save();
       ctx.beginPath();
       ctx.rect(pL, dT, indClipW, pH);
       ctx.clip();
       if (ind.split) {
         const series = [];
-        for (const ex of oiData.activeEx) {
-          const exOi = oiData.perEx[ex];
-          if (!exOi) continue;
+        for (const ex of activeEx) {
+          const exOi = disp.perEx[ex].slice(st, end);
           const col = EX_COLORS[ex] || chartTheme.splitMuted;
           series.push({ exOi, ex, col });
         }
@@ -1784,7 +2059,7 @@ function draw() {
           const m = series[ei];
           const xOff = (ei - (nex - 1) / 2) * Math.min(9, cw * 0.11);
           const toXEx = (i) => toX(i) + xOff;
-          const boundsEx = oiAbsBoundsFromAgg(perExForBounds[m.ex]);
+          const boundsEx = oiAbsBoundsFromAgg(disp.perEx[m.ex]);
           drawOiCandlesPanel(
             ctx,
             m.exOi,
@@ -1814,7 +2089,7 @@ function draw() {
       } else {
         drawOiCandlesPanel(
           ctx,
-          oiData.agg,
+          oiAgg,
           dT,
           pH,
           pL,
@@ -1836,9 +2111,13 @@ function draw() {
 
     if (s === 'osc' && oscFull) {
       ctx.fillStyle = chartTheme.oscLine;
-      ctx.font = "600 7px 'IBM Plex Mono',monospace";
+      ctx.font = "600 9px -apple-system,BlinkMacSystemFont,'Segoe UI','Trebuchet MS',Roboto,Ubuntu,sans-serif";
       ctx.textAlign = 'left';
       ctx.fillText('PCT', pL + 3, py + 7);
+      if (xhI >= 0 && Number.isFinite(oscFull[st + xhI])) {
+        ctx.fillStyle = chartTheme.crosshairLabelText;
+        ctx.fillText(oscFull[st + xhI].toFixed(0), pL + 30, py + 7);
+      }
       const oscVals = [];
       const p95Vals = [];
       for (let i = 0; i < shown.length; i++) {
@@ -1867,6 +2146,7 @@ function draw() {
     panelDividers: panelDividersY,
     indBody,
     subsLen: subs.length,
+    plot: { all, st, cw, shift: plotShiftX, hi, pRn },
     oiPanel: oiPanelHud,
   };
 
@@ -1886,9 +2166,9 @@ function draw() {
       if (mouseY <= pT + poh) {
         const pr = hi - ((mouseY - pT) / poh) * pRn;
         ctx.fillStyle = chartTheme.crosshairLabelBg;
-        ctx.fillRect(xRight, mouseY - 6, pR, 12);
+        ctx.fillRect(xRight, mouseY - 7, pR, 14);
         ctx.fillStyle = chartTheme.crosshairLabelText;
-        ctx.font = "8px 'IBM Plex Mono',monospace";
+        ctx.font = "10px -apple-system,BlinkMacSystemFont,'Segoe UI','Trebuchet MS',Roboto,Ubuntu,sans-serif";
         ctx.textAlign = 'left';
         ctx.fillText(fP(pr), xRight + 3, mouseY + 3);
       }
@@ -1910,29 +2190,30 @@ function draw() {
       const vDelta = opHud.hi - t * (opHud.hi - opHud.lo);
       const vAbs = vDelta + opHud.base;
       ctx.fillStyle = chartTheme.crosshairLabelBg;
-      ctx.fillRect(xRight, mouseY - 6, pR, 12);
+      ctx.fillRect(xRight, mouseY - 7, pR, 14);
       ctx.fillStyle = chartTheme.crosshairLabelText;
-      ctx.font = "8px 'IBM Plex Mono',monospace";
+      ctx.font = "10px -apple-system,BlinkMacSystemFont,'Segoe UI','Trebuchet MS',Roboto,Ubuntu,sans-serif";
       ctx.textAlign = 'left';
       ctx.fillText(fN(vAbs), xRight + 3, mouseY + 3);
     }
     const ci = Math.floor((mouseX - pL - plotShiftX) / cw);
     if (ci >= 0 && ci < shown.length) {
       const d = new Date(shown[ci].t);
-      let tl =
-        d.getHours().toString().padStart(2, '0') + ':' + d.getMinutes().toString().padStart(2, '0');
-      if (tf < 60) tl += ':' + d.getSeconds().toString().padStart(2, '0');
+      const tl = tf >= 900 ? `${d.getMonth() + 1}/${d.getDate()} ${fmtHM(d)}` : fmtHM(d);
+      ctx.font = "10px -apple-system,BlinkMacSystemFont,'Segoe UI','Trebuchet MS',Roboto,Ubuntu,sans-serif";
       const tw2 = ctx.measureText(tl).width + 6;
       ctx.fillStyle = chartTheme.crosshairLabelBg;
-      ctx.fillRect(mouseX - tw2 / 2, H - pB - 1, tw2, 11);
+      const tlX = Math.max(pL + tw2 / 2, Math.min(W - tw2 / 2, mouseX));
+      ctx.fillRect(tlX - tw2 / 2, H - pB, tw2, 14);
       ctx.fillStyle = chartTheme.crosshairLabelText;
-      ctx.font = "8px 'IBM Plex Mono',monospace";
+      ctx.font = "10px -apple-system,BlinkMacSystemFont,'Segoe UI','Trebuchet MS',Roboto,Ubuntu,sans-serif";
       ctx.textAlign = 'center';
-      ctx.fillText(tl, mouseX, H - pB + 7);
+      ctx.fillText(tl, tlX, H - pB + 11);
       const c = shown[ci];
-      ctx.font = "8px 'IBM Plex Mono',monospace";
+      ctx.font = "10px -apple-system,BlinkMacSystemFont,'Segoe UI','Trebuchet MS',Roboto,Ubuntu,sans-serif";
       ctx.textAlign = 'left';
-      const info = `O ${fP(c.o)} H ${fP(c.h)} L ${fP(c.l)} C ${fP(c.c)}`;
+      const pct = c.o ? ((c.c - c.o) / c.o) * 100 : 0;
+      const info = `O ${fP(c.o)} H ${fP(c.h)} L ${fP(c.l)} C ${fP(c.c)} ${fmtChg(pct)}`;
       let oiHud = '';
       const opX = lastLayout.oiPanel;
       if (
@@ -1951,63 +2232,73 @@ function draw() {
         ctx.measureText(info).width + 8,
         oiHud ? ctx.measureText(oiHud).width + 8 : 0
       );
-      const ih = oiHud ? 24 : 12;
+      const ih = oiHud ? 29 : 15;
       ctx.fillStyle = chartTheme.hudBg;
       ctx.fillRect(pL + 2, pT, iw, ih);
       ctx.fillStyle = chartTheme.hudText;
-      ctx.fillText(info, pL + 6, pT + 9);
-      if (oiHud) ctx.fillText(oiHud, pL + 6, pT + 21);
+      ctx.fillText(info, pL + 6, pT + 11);
+      if (oiHud) ctx.fillText(oiHud, pL + 6, pT + 25);
     }
   }
 
-  drawAnnotOverlay(ctx);
+  drawings.paint(ctx);
 }
 
-function drawAnnotOverlay(ctx) {
-  if (!annotStrokes.length && !annotDrawing) return;
-  ctx.strokeStyle = chartTheme.annotStroke;
-  ctx.lineWidth = 1.65;
-  ctx.lineCap = 'round';
-  ctx.lineJoin = 'round';
-  const paint = (pts) => {
-    if (pts.length < 2) return;
-    ctx.beginPath();
-    ctx.moveTo(pts[0].x, pts[0].y);
-    for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
-    ctx.stroke();
-  };
-  for (const s of annotStrokes) paint(s.points);
-  if (annotDrawing) paint(annotDrawing.points);
+/** Timeframe the loaded rows were fetched for, and where each row resolution starts (oldest first). */
+let loadedTf = 60;
+let segments = [];
+
+/** Rows coarser than the timeframe cannot be shown on it (a 1h row is not a 1m candle). */
+function dropCoarserThanTf() {
+  if (tf >= loadedTf) return;
+  const i = segments.findIndex((s) => s.res <= tf);
+  loadedTf = tf;
+  if (i <= 0) return;
+  const from = segments[i].t;
+  segments = segments.slice(i);
+  bars1m = bars1m.filter((b) => b.t >= from);
+  for (const ex of Object.keys(oiRaw)) oiRaw[ex] = oiRaw[ex].filter((r) => r.t * 1000 >= from);
 }
 
-function chartFetchHours() {
-  return loadedHours + Math.ceil((1000 * 60) / 3600);
-}
-
-async function fetchChartPayload() {
-  const pv = ind.split ? '1' : '0';
-  const res = await fetch(
-    `/api/chart?symbol=${encodeURIComponent(sym)}&tf=60&hours=${chartFetchHours()}&perVenueOi=${pv}`,
-  );
+let chartReq = 0;
+/** Fetch and swap in chart data. Resolves false if a newer request replaced this one. */
+async function fetchChartData() {
+  const req = ++chartReq;
+  const reqTf = tf;
+  const q = new URLSearchParams({ symbol: sym, tf: String(reqTf), perVenueOi: ind.split ? '1' : '0' });
+  if (!ind.split) q.set('venues', KNOWN_EX.filter((x) => exOn.has(x)).join(','));
+  const res = await fetch(`/api/chart?${q}`);
+  if (req !== chartReq) return false;
+  if (res.status === 401) location.reload(); // login expired: the server answers with the login page
   if (!res.ok) throw new Error(String(res.status));
-  return res.json();
+  const data = await res.json();
+  if (req !== chartReq) return false;
+  bars1m = data.bars || [];
+  oiRaw = data.oiByEx || {};
+  segments = data.segments || [];
+  loadedTf = reqTf;
+  if (bars1m.length > 0) lastP = bars1m[bars1m.length - 1].c;
+  invalidateOICaches();
+  return true;
 }
 
-/** Re-pull Velo bars + OI while staying on the same symbol (WS only updates price; OI/net L−S go stale without this). */
-async function refreshChartSilent() {
-  if (document.visibilityState !== 'visible') return;
+/** Re-pull bars + OI and keep the current view (the socket only updates price). */
+async function reloadChartData(quiet = false) {
+  if (!chartHistoryLoaded) return loadChart();
   try {
-    const data = await fetchChartPayload();
-    bars1m = data.bars || [];
-    oiRaw = data.oiByEx || {};
-    if (bars1m.length > 0) lastP = bars1m[bars1m.length - 1].c;
-    invalidateOICaches();
+    if (!(await fetchChartData())) return;
+    fitVis();
     if (lastP != null) patchSidebarLivePrice(sym, lastP);
     updSB();
     scheduleRedraw();
   } catch (e) {
     console.warn('chart refresh', e);
+    if (!quiet) toast('Could not load chart data');
   }
+}
+
+function refreshChartSilent() {
+  if (document.visibilityState === 'visible') void reloadChartData(true);
 }
 
 function ensureLiveWs() {
@@ -2019,62 +2310,31 @@ async function loadChart() {
   chartHistoryLoaded = false;
   scheduleRedraw();
   try {
-    const data = await fetchChartPayload();
-    bars1m = data.bars || [];
-    oiRaw = data.oiByEx || {};
-    if (bars1m.length > 0) lastP = bars1m[bars1m.length - 1].c;
-    invalidateOICaches();
+    if (!(await fetchChartData())) return; // another market or timeframe was picked meanwhile
   } catch (e) {
     console.error(e);
-  } finally {
-    chartHistoryLoaded = true;
+    toast('Could not load chart data');
   }
+  chartHistoryLoaded = true;
+  invalidateOICaches();
+  fitVis();
   if (bars1m.length > 0 && lastP != null) patchSidebarLivePrice(sym, lastP);
   updSB();
   scheduleRedraw();
 }
 
-async function loadMore() {
-  try {
-    const data = await fetchChartPayload();
-    const newBars = data.bars || [];
-    if (newBars.length > 0) {
-      const oldStart = bars1m.length ? bars1m[0].t : Infinity;
-      const newStart = newBars[0].t;
-      if (newBars.length > bars1m.length || newStart < oldStart) {
-        bars1m = newBars;
-        oiRaw = data.oiByEx || {};
-      }
-    }
-    if (bars1m.length > 0) lastP = bars1m[bars1m.length - 1].c;
-    const total = displayBarCount() || 1;
-    if (targetVis > vis) {
-      vis = Math.min(total, targetVis);
-      syncVisLabel();
-    }
-    invalidateOICaches();
-    if (lastP != null) patchSidebarLivePrice(sym, lastP);
-  } catch (e) {
-    console.error(e);
-  }
-  updSB();
-  scheduleRedraw();
-  scheduleSaveUiConfig();
-}
-
 async function switchSym(s) {
+  if (s === sym && bars1m.length) return;
+  stopGlide();
+  showXH = false;
   bars1m = [];
   oiRaw = {};
   curBar = null;
   lastP = null;
-  annotStrokes.length = 0;
-  annotDrawing = null;
   plotShiftX = 0;
   scrollOff = 0;
   autoScr = true;
-  vis = 1000;
-  targetVis = 1000;
-  loadedHours = 17;
+  vis = targetVis = defaultVis();
   invalidateOICaches();
   sym = s;
   mirrorlyTipPinned = false;
@@ -2092,12 +2352,15 @@ async function switchSym(s) {
   }
   priceYZoom = 1;
   priceZoomDrag = null;
-  $pl.textContent = s.replace('USDT', '/USDT');
+  hyperdashRows = [];
+  $pl.textContent = symPair(s);
+  updHeaderQuote();
   document.title = DOC_TITLE_PAIR($pl.textContent);
   hlT(s);
   resub();
   await loadChart();
   if (ind.mirrorly) void refreshMirrorly();
+  void refreshHyperdash();
   updSB();
   scheduleSaveUiConfig();
 }
@@ -2112,6 +2375,7 @@ function saveUiConfig() {
   try {
     const payload = {
       ind: { ...ind },
+      indV: IND_DEFAULTS_VERSION,
       exOn: [...exOn].sort(),
       tf,
       sym,
@@ -2121,8 +2385,8 @@ function saveUiConfig() {
       priceYZoom,
       panelFracs: [...panelFracs],
       tSort,
+      kind,
       tF,
-      loadedHours: Math.min(72, Math.max(1, loadedHours | 0)),
     };
     localStorage.setItem(UI_CONFIG_KEY, JSON.stringify(payload));
   } catch (_e) {
@@ -2145,7 +2409,7 @@ function loadUiConfig() {
     if (!raw) return;
     const c = JSON.parse(raw);
     if (!c || typeof c !== 'object') return;
-    if (c.ind && typeof c.ind === 'object') {
+    if (c.indV === IND_DEFAULTS_VERSION && c.ind && typeof c.ind === 'object') {
       for (const key of Object.keys(ind)) {
         if (typeof c.ind[key] === 'boolean') ind[key] = c.ind[key];
       }
@@ -2160,14 +2424,16 @@ function loadUiConfig() {
         for (const x of next) exOn.add(x);
       }
     }
-    if (c.tf === 60 || c.tf === 300) tf = c.tf;
-    if (typeof c.sym === 'string' && /^[A-Z0-9]{2,20}USDT$/i.test(c.sym)) sym = c.sym.toUpperCase();
+    if (TIMEFRAMES.includes(c.tf)) tf = c.tf;
+    if (typeof c.sym === 'string' && /^([A-Za-z0-9]+USDT|[a-z]+:[A-Za-z0-9]+)$/.test(c.sym)) sym = c.sym;
     if (typeof c.vis === 'number' && c.vis >= 10 && c.vis <= MAX_BARS) {
       vis = c.vis | 0;
       targetVis =
         typeof c.targetVis === 'number'
           ? Math.min(MAX_BARS, Math.max(10, c.targetVis | 0))
           : vis;
+      // 1000 was the default on every screen; on phones that is unreadable.
+      if (vis === 1000) vis = targetVis = defaultVis();
     }
     if (
       typeof c.ohlcFrac === 'number' &&
@@ -2186,10 +2452,9 @@ function loadUiConfig() {
       const ok = c.panelFracs.filter((n) => typeof n === 'number' && n > 0 && Number.isFinite(n));
       if (ok.length > 0) panelFracs = ok;
     }
-    if (c.tSort === 'vol' || c.tSort === 'chg' || c.tSort === 'alpha') tSort = c.tSort;
+    if (c.tSort === 'list' || c.tSort === 'vol' || c.tSort === 'chg' || c.tSort === 'alpha') tSort = c.tSort;
+    if (c.kind === '@crypto' || c.kind === '@stocks') kind = c.kind;
     if (typeof c.tF === 'string' && c.tF.length <= 160) tF = c.tF;
-    if (typeof c.loadedHours === 'number' && c.loadedHours >= 1 && c.loadedHours <= 72)
-      loadedHours = Math.floor(c.loadedHours);
     if (ind.split) {
       exOn.delete('deribit');
     }
@@ -2211,10 +2476,12 @@ function syncToolbarFromState() {
       b.classList.toggle('on', b.dataset.tsort === tSort),
     );
   }
+  if (tSort === 'list' && !activeList()) tSort = 'vol';
+  renderListPicker();
   const si = document.getElementById('si');
   if (si) si.value = tF;
   if ($pl) {
-    $pl.textContent = sym.replace('USDT', '/USDT');
+    $pl.textContent = symPair(sym);
     document.title = DOC_TITLE_PAIR($pl.textContent);
   }
   syncVisLabel();
@@ -2226,32 +2493,199 @@ async function fetchT() {
     const j = await r.json();
     if (!Array.isArray(j)) throw new Error('tickers');
     tickers = j;
+    for (const s of new Set(allAlerts().map((a) => a.sym))) {
+      const p = parseFloat(tickers.find((t) => t.symbol === s)?.lastPrice);
+      if (p > 0) fireAlerts(takeCrossed(s, p));
+    }
     renT();
   } catch (e) {}
 }
 function orderedFl(list) {
   const a = [...list];
-  if (tSort === 'alpha') a.sort((x, y) => x.symbol.localeCompare(y.symbol));
+  if (tSort === 'alpha') a.sort((x, y) => symName(x.symbol).localeCompare(symName(y.symbol)));
   else if (tSort === 'chg')
     a.sort((x, y) => parseFloat(y.priceChangePercent) - parseFloat(x.priceChangePercent));
   else a.sort((x, y) => parseFloat(y.quoteVolume) - parseFloat(x.quoteVolume));
+  if (tDir < 0) a.reverse();
   return a;
 }
-function renT() {
-  const f = tF.toUpperCase();
-  const base = f ? tickers.filter((t) => t.symbol.includes(f)) : tickers;
-  const fl = orderedFl(base);
-  let h = '';
-  for (const t of fl) {
-    const ch = parseFloat(t.priceChangePercent);
-    const col = ch >= 0 ? GLOW : EMBER;
-    const s = ch >= 0 ? '+' : '';
-    const a = t.symbol === sym ? 'active' : '';
-    h += `<div class="ti-row ${a}" data-sym="${t.symbol}" title="${t.symbol}"><span class="ti-sym">${t.symbol.replace('USDT', '')}</span><span class="ti-price">${fP(parseFloat(t.lastPrice))}</span><span class="ti-ch" style="color:${col}">${s}${ch.toFixed(2)}%</span></div>`;
+/** Star button: add to or remove from the open watchlist (or the one used last). */
+function toggleStar(s) {
+  const l = targetList() ?? createList('Watchlist');
+  const before = [...l.syms];
+  const added = toggleInList(l.id, s);
+  const msg = `${isSection(s) ? `Section ${s.slice(3)}` : symText(s)} ${added ? 'added to' : 'removed from'} ${l.name}`;
+  if (added) toast(msg);
+  else
+    toast(msg, 6000, () => {
+      updateList(l.id, { syms: before });
+      renderListPicker();
+      renT(true);
+    });
+  renderListPicker();
+  renT(!added && !!activeList());
+}
+
+const rowEls = new Map();
+let listOrder = '';
+/** 1 = the sort's usual direction, -1 = reversed (tap the active sort button again). */
+let tDir = 1;
+const isSection = (s) => s.startsWith('###');
+const secEls = new Map();
+/** Built-in filter when no watchlist is open: '' (all), '@crypto' or '@stocks'. */
+let kind = '';
+/** Row being dragged in a watchlist. */
+let rowDrag = null;
+let draggedAt = -1e9;
+/** While the list is being touched, scrolled or pointed at, rows keep their place so taps land. */
+let listBusyUntil = 0;
+for (const ev of ['pointerdown', 'pointermove', 'touchmove', 'scroll', 'wheel'])
+  $tl.addEventListener(ev, () => (listBusyUntil = performance.now() + 1500), { passive: true });
+
+function setText(el, s) {
+  if (el.textContent !== s) el.textContent = s;
+}
+
+function makeRow(symbol) {
+  const row = document.createElement('div');
+  row.className = 'ti-row';
+  row.tabIndex = -1;
+  row.setAttribute('role', 'button');
+  row.dataset.sym = symbol;
+  row.title = symbol;
+  const fav = document.createElement('button');
+  fav.type = 'button';
+  fav.className = 'ti-fav';
+  fav.tabIndex = -1;
+  fav.textContent = '★';
+  const grip = document.createElement('span');
+  grip.className = 'ti-grip';
+  grip.textContent = '⠿';
+  grip.setAttribute('aria-hidden', 'true');
+  row.append(grip, fav);
+  const [name, price, chg] = ['ti-sym', 'ti-price', 'ti-ch'].map((c) => {
+    const s = document.createElement('span');
+    s.className = c;
+    row.append(s);
+    return s;
+  });
+  name.textContent = symName(symbol);
+  if (isStock(symbol)) {
+    const tag = document.createElement('small');
+    tag.textContent = symDex(symbol);
+    name.append(tag);
   }
-  $tl.innerHTML = h;
-  // List rebuild uses Binance snapshot; chart lastP from Velo WS is fresher for the open symbol.
+  return { row, price, chg, fav };
+}
+
+function makeSection(key) {
+  const row = document.createElement('div');
+  row.className = 'ti-sec';
+  row.tabIndex = -1;
+  row.dataset.sym = key;
+  const grip = document.createElement('span');
+  grip.className = 'ti-grip';
+  grip.textContent = '⠿';
+  grip.setAttribute('aria-hidden', 'true');
+  const name = document.createElement('span');
+  name.className = 'ti-sec-name';
+  name.textContent = key.slice(3);
+  const x = document.createElement('button');
+  x.type = 'button';
+  x.className = 'ti-fav';
+  x.tabIndex = -1;
+  x.setAttribute('aria-label', `Remove section ${key.slice(3)}`);
+  row.append(grip, name, x);
+  return row;
+}
+
+function fmtChg(ch) {
+  return `${ch >= 0 ? '+' : ''}${ch.toFixed(2)}%`;
+}
+
+function renT(force = false) {
+  const f = tF.trim().toUpperCase();
+  // Searching always looks through every market, so it doubles as "add to this list".
+  const list = activeList();
+  const inList = list && !f;
+  let fl;
+  let keys;
+  if (inList) {
+    const bySym = new Map(tickers.map((t) => [t.symbol, t]));
+    // Sections stay where they are; sorting applies inside each one.
+    fl = [];
+    keys = [];
+    let group = [];
+    const flush = () => {
+      if (tSort !== 'list') group = orderedFl(group);
+      fl.push(...group);
+      keys.push(...group.map((t) => t.symbol));
+      group = [];
+    };
+    for (const s of list.syms) {
+      if (isSection(s)) {
+        flush();
+        keys.push(s);
+        if (!secEls.has(s)) secEls.set(s, makeSection(s));
+      } else if (bySym.has(s)) group.push(bySym.get(s));
+    }
+    flush();
+  } else if (f) fl = orderedFl(tickers.filter((t) => t.symbol.toUpperCase().includes(f)));
+  else fl = orderedFl(kind ? tickers.filter((t) => isStock(t.symbol) === (kind === '@stocks')) : tickers);
+  keys ??= fl.map((t) => t.symbol);
+  const star = targetList();
+  const starred = new Set(star?.syms);
+  $tl.classList.toggle('can-drag', !!inList);
+  $('keep-order').hidden = !inList || tSort === 'list';
+  $tl.classList.toggle('in-list', !!inList); // rows show × (remove) instead of ★
+  for (const t of fl) {
+    let el = rowEls.get(t.symbol);
+    if (!el) rowEls.set(t.symbol, (el = makeRow(t.symbol)));
+    const ch = parseFloat(t.priceChangePercent);
+    // The open symbol's price comes from the live feed, which is fresher than this snapshot.
+    if (t.symbol !== sym || lastP == null) setText(el.price, fP(parseFloat(t.lastPrice)));
+    setText(el.chg, fmtChg(ch));
+    const on = starred.has(t.symbol);
+    const label = `${on ? 'Remove' : 'Add'} ${symText(t.symbol)} ${on ? 'from' : 'to'} ${star?.name ?? 'Watchlist'}`;
+    if (el.label !== label) {
+      el.label = label;
+      el.fav.setAttribute('aria-pressed', on ? 'true' : 'false');
+      el.fav.setAttribute('aria-label', label);
+      el.fav.title = label;
+    }
+    const col = ch >= 0 ? 'var(--green)' : 'var(--red)';
+    if (el.col !== col) el.chg.style.color = el.col = col;
+    el.row.classList.toggle('active', t.symbol === sym);
+    el.row.tabIndex = t.symbol === sym ? 0 : -1;
+  }
+  const order = keys.join() || `none:${f}:${list?.id ?? kind}`;
+  if (order !== listOrder && !rowDrag && (force || !listOrder || performance.now() > listBusyUntil)) {
+    listOrder = order;
+    const top = $tl.scrollTop;
+    $tl.replaceChildren(...keys.map((k) => (isSection(k) ? secEls.get(k) : rowEls.get(k).row)));
+    $tl.scrollTop = force ? 0 : top;
+    if (!keys.length && tickers.length) {
+      const empty = document.createElement('div');
+      empty.className = 'ti-empty';
+      empty.textContent = f ? `No market matches “${tF.trim()}”` : 'This list is empty. Tap + to add tickers.';
+      $tl.append(empty);
+    }
+  }
   if (sym && lastP != null && Number.isFinite(Number(lastP))) patchSidebarLivePrice(sym, lastP);
+  else updHeaderQuote();
+}
+
+function updHeaderQuote() {
+  const t = tickers.find((x) => x.symbol === sym);
+  const p = lastP ?? (t ? parseFloat(t.lastPrice) : null);
+  setText($('hdr-price'), p == null ? '' : fP(Number(p)));
+  // Live price in the browser tab, so it can be watched from another tab.
+  const title = DOC_TITLE_PAIR(p == null ? $pl.textContent : `${fP(Number(p))} ${$pl.textContent}`);
+  if (document.title !== title) document.title = title;
+  const ch = t ? parseFloat(t.priceChangePercent) : NaN;
+  const $c = $('hdr-chg');
+  setText($c, Number.isFinite(ch) ? fmtChg(ch) : '');
+  $c.style.color = ch >= 0 ? 'var(--green)' : 'var(--red)';
 }
 
 /** Keep sidebar row in sync with live trades / forming bar for the active chart symbol. */
@@ -2260,53 +2694,538 @@ function patchSidebarLivePrice(symbol, price) {
   const n = Number(price);
   const t = tickers.find((x) => x.symbol === symbol);
   if (t) t.lastPrice = String(n);
-  const row = $tl?.querySelector(`.ti-row[data-sym="${symbol}"]`);
-  const prEl = row?.querySelector('.ti-price');
-  if (prEl) prEl.textContent = fP(n);
+  fireAlerts(takeCrossed(symbol, n));
+  const el = rowEls.get(symbol);
+  if (el) setText(el.price, fP(n));
+  if (symbol === sym) updHeaderQuote();
 }
 
 function hlT(s) {
   document.querySelectorAll('.ti-row').forEach((el) => el.classList.toggle('active', el.dataset.sym === s));
 }
 $tl.addEventListener('click', (e) => {
-  const it = e.target.closest('.ti-row');
-  if (it) switchSym(it.dataset.sym);
+  if (performance.now() - draggedAt < 300 || e.target.closest('.can-drag .ti-grip')) return;
+  const it = e.target.closest('[data-sym]');
+  if (it && e.target.closest('.ti-fav')) toggleStar(it.dataset.sym);
+  else if (it?.classList.contains('ti-row')) pickMarket(it.dataset.sym);
 });
+
+function pickMarket(s) {
+  $si.blur();
+  setView('chart');
+  switchSym(s);
+}
+$tl.addEventListener('keydown', (e) => {
+  const row = e.target.closest('[data-sym]');
+  if (!row) return;
+  const isRow = row.classList.contains('ti-row');
+  if (isRow && (e.key === 'Enter' || e.key === ' ')) pickMarket(row.dataset.sym);
+  else if (isRow && e.key === 'f') toggleStar(row.dataset.sym);
+  else if (e.key === 'Delete' && $tl.classList.contains('in-list')) {
+    const next = row.nextElementSibling ?? row.previousElementSibling;
+    toggleStar(row.dataset.sym);
+    next?.focus();
+  }
+  else if (e.altKey && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+    if ($tl.classList.contains('can-drag')) {
+      if (e.key === 'ArrowDown') row.nextElementSibling?.after(row);
+      else row.previousElementSibling?.before(row);
+      saveRowOrder();
+      row.focus();
+    }
+  }
+  else if (e.key === 'ArrowDown') (row.nextElementSibling ?? row).focus();
+  else if (e.key === 'ArrowUp') (row.previousElementSibling ?? $si).focus();
+  else return;
+  listBusyUntil = performance.now() + 1500;
+  e.preventDefault();
+});
+// "/" jumps to the market search from anywhere.
+document.addEventListener('keydown', (e) => {
+  if (e.key !== '/' || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (e.target.closest?.('input, textarea, select, dialog')) return;
+  e.preventDefault();
+  setView('markets');
+  $si.select();
+});
+cv.addEventListener('keydown', (e) => {
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  const mid = pL + plotWidth() / 2;
+  if (e.key === 'ArrowLeft') setScrollPos(scrollPos() + vis * 0.1);
+  else if (e.key === 'ArrowRight') setScrollPos(Math.max(0, scrollPos() - vis * 0.1));
+  else if (e.key === '+' || e.key === '=') zoomVisAnchored(vis / 1.2, mid);
+  else if (e.key === '-') zoomVisAnchored(vis * 1.2, mid);
+  else if (e.key === '0') resetView();
+  else return;
+  e.preventDefault();
+});
+$si.addEventListener('keydown', (e) => {
+  if (e.key === 'ArrowDown') {
+    $tl.querySelector('.ti-row')?.focus();
+    e.preventDefault();
+  }
+  if (e.key !== 'Enter') return;
+  const first = $tl.querySelector('.ti-row');
+  if (first) pickMarket(first.dataset.sym);
+});
+
+/** Phones show either the chart or the market list (see #mtabs); wider screens always show both. */
+const phoneMq = window.matchMedia('(max-width: 767px)');
+function applyView(v) {
+  document.body.dataset.view = v;
+  document.querySelectorAll('#mtabs [data-goto]').forEach((b) => {
+    const on = b.dataset.goto === v;
+    b.classList.toggle('on', on);
+    if (on) b.setAttribute('aria-current', 'page');
+    else b.removeAttribute('aria-current');
+  });
+  if (v === 'markets') {
+    unpinTips();
+    void fetchT();
+  }
+}
+function setView(v) {
+  if (!phoneMq.matches || document.body.dataset.view === v) return;
+  applyView(v);
+  // The phone's back button should return to the chart, not leave the site.
+  if (v === 'markets') history.pushState({ markets: 1 }, '');
+  else if (history.state?.markets) history.back();
+}
+window.addEventListener('popstate', () => applyView(history.state?.markets && phoneMq.matches ? 'markets' : 'chart'));
+if (history.state?.markets) history.replaceState(null, '');
+$('mtabs').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-goto]');
+  if (b) setView(b.dataset.goto);
+});
+$('pair-btn').addEventListener('click', () => {
+  if (phoneMq.matches) setView(document.body.dataset.view === 'markets' ? 'chart' : 'markets');
+  else $si.select();
+});
+
+const $layers = $('layers-dd');
+/** Below this width the toolbar has no room for the venue buttons; they move into the indicators menu. */
+const narrowMq = window.matchMedia('(max-width: 1179px)');
+function placeVenues() {
+  if (narrowMq.matches) $layers.querySelector('.layers-panel').append($('venues'));
+  else document.querySelector('.toolbar-more').prepend($('venues'));
+}
+placeVenues();
+narrowMq.addEventListener('change', placeVenues);
+
+function closeLayersMenu() {
+  $layers.open = false;
+}
+document.addEventListener('pointerdown', (e) => {
+  if ($layers.open && !$layers.contains(e.target)) closeLayersMenu();
+});
+$layers.addEventListener('click', (e) => {
+  if (e.target === $layers) closeLayersMenu(); // phone backdrop
+});
+
+const $dlg = $('alerts-dlg');
+function renderAlerts() {
+  const list = allAlerts();
+  $('alert-count').hidden = !list.length;
+  $('alert-count').textContent = String(list.length);
+  $('alert-btn').setAttribute('aria-label', list.length ? `Price alerts (${list.length} set)` : 'Price alerts');
+  $('alerts-list').replaceChildren(
+    ...list.map((a) => {
+      const li = document.createElement('li');
+      const s = document.createElement('span');
+      s.textContent = `${symText(a.sym)} ${a.dir === 'up' ? 'rises to' : 'falls to'} ${fP(a.price)}`;
+      const x = document.createElement('button');
+      x.type = 'button';
+      x.className = 'dlg-x';
+      x.textContent = '×';
+      x.setAttribute('aria-label', `Delete alert: ${s.textContent}`);
+      x.addEventListener('click', () => {
+        removeAlert(a.sym, a.price);
+        renderAlerts();
+      });
+      li.append(s, x);
+      return li;
+    }),
+  );
+  scheduleRedraw();
+}
+renderAlerts();
+
+function fireAlerts(hits) {
+  if (!hits.length) return;
+  for (const a of hits) {
+    const msg = `${symText(a.sym)} ${a.dir === 'up' ? 'rose to' : 'fell to'} ${fP(a.price)}`;
+    toast(`Alert: ${msg}`, 10000);
+    ringAlert(msg);
+  }
+  renderAlerts();
+}
+
+$('alert-btn').addEventListener('click', () => {
+  renderAlerts();
+  $('alert-err').textContent = '';
+  $('alert-label').textContent = `Alert me when ${$pl.textContent} reaches`;
+  $('alert-price').value = lastP == null ? '' : fP(Number(lastP));
+  $dlg.showModal();
+  $('alert-price').select();
+});
+$('alerts-close').addEventListener('click', () => $dlg.close());
+$dlg.addEventListener('click', (e) => {
+  if (e.target === $dlg) $dlg.close(); // backdrop
+});
+$('alerts-form').addEventListener('submit', (e) => {
+  e.preventDefault();
+  armAlertOutputs();
+  const err = addAlert(sym, Number($('alert-price').value.trim().replace(',', '.')), Number(lastP ?? NaN));
+  $('alert-err').textContent = err;
+  if (!err) renderAlerts();
+});
+
+let toastTimer = 0;
+function toast(msg, ms = 1800, undo = null) {
+  const el = $('toast');
+  el.textContent = msg;
+  if (undo) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = 'Undo';
+    b.addEventListener('click', () => {
+      el.classList.remove('show');
+      undo();
+    });
+    el.append(b);
+  }
+  el.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove('show'), ms);
+}
 $si.addEventListener('input', (e) => {
   tF = e.target.value;
   scheduleSaveUiConfig();
+  renT(true);
+});
+
+/** Watchlists: picker, create/edit dialog, drag to reorder. */
+const $pick = $('list-pick');
+const KINDS = [['@crypto', 'Crypto'], ['@stocks', 'Stocks, indices, commodities']];
+function renderListPicker() {
+  const a = activeList();
+  $pick.replaceChildren(
+    new Option('All markets', ''),
+    ...KINDS.map(([id, label]) => new Option(label, id)),
+    ...allLists().map((l) => new Option(`${l.name} (${l.syms.filter((s) => !isSection(s)).length})`, l.id)),
+    new Option('+ New watchlist…', '@new'),
+  );
+  $pick.value = a?.id ?? kind;
+  $('list-edit').hidden = $('list-add').hidden = !a;
+  $('list-new').hidden = !!a;
+  $('sort-mine').hidden = !a;
+}
+
+function openList(id) {
+  kind = KINDS.some(([k]) => k === id) ? id : '';
+  selectList(id);
+  setSort(activeList() ? 'list' : tSort === 'list' ? 'vol' : tSort);
+  tF = $si.value = '';
+  renderListPicker();
+  renT(true);
+}
+$pick.addEventListener('change', () => {
+  if ($pick.value !== '@new') return openList($pick.value);
+  renderListPicker(); // put the selection back
+  openListDialog(null);
+});
+onListsChanged(() => {
+  renderListPicker();
   renT();
 });
+
+const $listDlg = $('list-dlg');
+let editingId = '';
+/** Changes whenever the dialog opens or closes, so a slow wallet lookup cannot save into another one. */
+let listDlgRun = 0;
+$listDlg.addEventListener('close', () => {
+  listDlgRun++;
+  $('list-save').disabled = false;
+});
+function freeListName(base) {
+  let name = base;
+  for (let i = 2; nameError(name); i++) name = `${base} ${i}`;
+  return name;
+}
+function openListDialog(list) {
+  listDlgRun++;
+  editingId = list?.id ?? '';
+  $('list-h').textContent = list ? 'Edit watchlist' : 'New watchlist';
+  $('list-name').value = list?.name ?? '';
+  $('list-syms').value = list ? list.syms.map((s) => (isStock(s) || isSection(s) ? s : symName(s))).join(', ') : '';
+  $('list-err').textContent = '';
+  $('list-save').textContent = list ? 'Save' : 'Create list';
+  $('list-del').hidden = $('list-copy').hidden = !list;
+  $('list-del').textContent = 'Delete list';
+  $listDlg.showModal();
+  $('list-name').focus();
+}
+$('list-new').addEventListener('click', () => openListDialog(null));
+$('list-edit').addEventListener('click', () => openListDialog(activeList()));
+$('list-close').addEventListener('click', () => $listDlg.close());
+$listDlg.addEventListener('click', (e) => {
+  if (e.target === $listDlg) $listDlg.close(); // backdrop
+});
+$('list-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  if ($('list-save').disabled) return;
+  const text = $('list-syms').value;
+  if (looksLikePrivateKey(text)) {
+    $('list-syms').value = '';
+    $('list-err').textContent =
+      'That looks like a private key, so it was cleared and not sent anywhere. Paste your wallet address (0x and 40 characters).';
+    return;
+  }
+  const { addresses, rest } = takeAddresses(text);
+  let name = $('list-name').value;
+  if (!name.trim() && addresses.length) name = $('list-name').value = freeListName('Traded');
+  const err = nameError(name, editingId);
+  $('list-err').textContent = err;
+  if (err) return;
+  const old = allLists().find((l) => l.id === editingId);
+  // Markets already in the list stay known even if they are missing from the current ticker feed.
+  const known = new Set([...tickers.map((t) => t.symbol), ...(old?.syms ?? [])]);
+  const { found, unknown } = parseSymbols(rest, known);
+  let trades = 0;
+  if (addresses.length) {
+    const run = listDlgRun;
+    $('list-save').disabled = true;
+    $('list-err').textContent = 'Reading your trades from Hyperliquid…';
+    try {
+      for (const a of addresses) {
+        const r = await tradedCoins(a);
+        trades += r.trades;
+        for (const c of r.coins) {
+          const s = coinToSymbol(c, known);
+          if (!s) unknown.push(c);
+          else if (!found.includes(s)) found.push(s);
+        }
+      }
+    } catch (err) {
+      if (run !== listDlgRun) return;
+      $('list-save').disabled = false;
+      $('list-err').textContent = err.message?.startsWith('Hyperliquid') ? err.message : 'Could not reach Hyperliquid. Try again.';
+      return;
+    }
+    if (run !== listDlgRun) return; // closed while loading
+    $('list-save').disabled = false;
+    if (!trades) {
+      $('list-err').textContent = 'No perp trades found for that address. Use your main wallet address, not an API wallet.';
+      return;
+    }
+  }
+  if (old) updateList(old.id, { name, syms: found });
+  const id = old?.id ?? createList(name, found).id;
+  $listDlg.close();
+  openList(id);
+  if (!old && !found.length) openAddDialog();
+  const summary = trades ? `Imported from your last ${trades.toLocaleString('en-US')} trades. ` : '';
+  if (summary && !unknown.length) toast(summary.trim(), 5000);
+  if (unknown.length)
+    toast(`${summary}Not on heat.rip, skipped: ${unknown.slice(0, 5).join(', ')}${unknown.length > 5 ? ` and ${unknown.length - 5} more` : ''}`, 6000);
+});
+$('list-del').addEventListener('click', (e) => {
+  // Second tap confirms.
+  if (e.currentTarget.textContent === 'Delete list') {
+    e.currentTarget.textContent = 'Tap again to delete';
+    return;
+  }
+  deleteList(editingId);
+  $listDlg.close();
+  openList('');
+});
+$('list-copy').addEventListener('click', async () => {
+  const l = allLists().find((x) => x.id === editingId);
+  try {
+    await navigator.clipboard.writeText(exportSymbols(l));
+    $('list-err').textContent = 'Copied. Paste it into heat.rip on another device, or TradingView (crypto only).';
+  } catch {
+    $('list-err').textContent = 'Copying is blocked here. Select the symbols above instead.';
+  }
+});
+
+/** Store the on-screen order; listed symbols missing from the feed are kept at the end. */
+function saveRowOrder() {
+  const l = activeList();
+  if (!l) return;
+  const shown = [...$tl.querySelectorAll('[data-sym]')].map((r) => r.dataset.sym);
+  updateList(l.id, { syms: [...shown, ...l.syms.filter((s) => !shown.includes(s))] });
+  listOrder = shown.join();
+  // Whatever sort was showing is now the list's own order.
+  tDir = 1;
+  if (tSort !== 'list') setSort('list');
+  $('keep-order').hidden = true;
+}
+
+/** A mouse press on a row that becomes a drag once it moves. */
+let dragWait = null;
+function beginRowDrag(row, e) {
+  rowDrag = { row, id: e.pointerId, y: e.clientY };
+  row.classList.add('dragging');
+  // Captured by the list: moving the row in the DOM would drop a capture held by the row itself.
+  $tl.setPointerCapture(e.pointerId);
+  const step = () => {
+    if (!rowDrag) return;
+    const box = $tl.getBoundingClientRect();
+    if (rowDrag.y < box.top + 40) $tl.scrollTop -= 6;
+    else if (rowDrag.y > box.bottom - 40) $tl.scrollTop += 6;
+    const mid = (r) => r.getBoundingClientRect().top + r.offsetHeight / 2;
+    let n;
+    while ((n = row.previousElementSibling) && rowDrag.y < mid(n)) n.before(row);
+    while ((n = row.nextElementSibling) && rowDrag.y > mid(n)) n.after(row);
+    requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+}
+$tl.addEventListener('pointerdown', (e) => {
+  if (rowDrag || e.button !== 0 || !$tl.classList.contains('can-drag')) return;
+  const row = e.target.closest('[data-sym]');
+  if (!row || e.target.closest('.ti-fav')) return;
+  if (e.target.closest('.ti-grip')) {
+    e.preventDefault();
+    beginRowDrag(row, e);
+  } else if (e.pointerType === 'mouse') dragWait = { row, id: e.pointerId, y: e.clientY }; // touch scrolls instead
+});
+$tl.addEventListener('pointermove', (e) => {
+  if (dragWait && e.pointerId === dragWait.id && Math.abs(e.clientY - dragWait.y) > 5) {
+    beginRowDrag(dragWait.row, e);
+    dragWait = null;
+  }
+  if (rowDrag && e.pointerId === rowDrag.id) rowDrag.y = e.clientY;
+});
+for (const ev of ['pointerup', 'pointercancel'])
+  $tl.addEventListener(ev, (e) => {
+    dragWait = null;
+    if (!rowDrag || e.pointerId !== rowDrag.id) return;
+    rowDrag.row.classList.remove('dragging');
+    rowDrag = null;
+    saveRowOrder();
+    draggedAt = performance.now();
+  });
+// A drag whose release never arrives must not freeze the list.
+$tl.addEventListener('lostpointercapture', () => {
+  dragWait = null;
+  if (!rowDrag) return;
+  rowDrag.row.classList.remove('dragging');
+  rowDrag = null;
+  saveRowOrder();
+});
+$('keep-order').addEventListener('click', saveRowOrder);
+
+/** Add tickers one at a time, as in TradingView: search, click to add, keep going. */
+const $addDlg = $('add-dlg');
+let addKind = '';
+function renderAdd() {
+  const l = activeList();
+  if (!l) return;
+  const q = $('add-q').value.trim().toUpperCase();
+  const has = new Set(l.syms);
+  $('add-h').textContent = `Add to ${l.name} (${l.syms.filter((s) => !isSection(s)).length})`;
+  const hits = tickers.filter(
+    (t) => (!addKind || isStock(t.symbol) === (addKind === '@stocks')) && symName(t.symbol).toUpperCase().includes(q),
+  );
+  // Names that start with the search come first; the feed is already ordered by volume.
+  if (q) hits.sort((a, b) => symName(b.symbol).toUpperCase().startsWith(q) - symName(a.symbol).toUpperCase().startsWith(q));
+  $('add-res').replaceChildren(
+    ...hits.slice(0, 80).map((t) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'add-row';
+      b.dataset.sym = t.symbol;
+      b.setAttribute('aria-pressed', has.has(t.symbol) ? 'true' : 'false');
+      const cells = [symName(t.symbol), fP(parseFloat(t.lastPrice)), fmtChg(parseFloat(t.priceChangePercent)), ''].map((txt) => {
+        const s = document.createElement('span');
+        s.textContent = txt;
+        b.append(s);
+        return s;
+      });
+      if (isStock(t.symbol)) {
+        const tag = document.createElement('small');
+        tag.textContent = symDex(t.symbol);
+        cells[0].append(tag);
+      }
+      cells[2].style.color = parseFloat(t.priceChangePercent) >= 0 ? 'var(--green)' : 'var(--red)';
+      return b;
+    }),
+  );
+  if (!hits.length) $('add-res').textContent = q ? `No market matches “${$('add-q').value.trim()}”` : '';
+}
+function openAddDialog() {
+  if (!activeList()) return;
+  $('add-q').value = $('add-sec').value = '';
+  renderAdd();
+  $addDlg.showModal();
+  $('add-q').focus();
+}
+function addToggle(b) {
+  const l = activeList();
+  if (!l || !b) return;
+  toggleInList(l.id, b.dataset.sym);
+  const top = $('add-res').scrollTop;
+  renderAdd();
+  $('add-res').scrollTop = top;
+}
+$('list-add').addEventListener('click', openAddDialog);
+$('add-q').addEventListener('input', renderAdd);
+$('add-q').addEventListener('keydown', (e) => {
+  if (e.key !== 'Enter') return;
+  e.preventDefault();
+  addToggle($('add-res').querySelector('.add-row'));
+  $('add-q').select();
+});
+$('add-res').addEventListener('click', (e) => addToggle(e.target.closest('.add-row')));
+$('add-kind').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-kind]');
+  if (!b) return;
+  addKind = b.dataset.kind;
+  $('add-kind').querySelectorAll('[data-kind]').forEach((x) => x.classList.toggle('on', x === b));
+  renderAdd();
+});
+$('add-sec-form').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const l = activeList();
+  const name = $('add-sec').value.replace(/[,;#\n]/g, ' ').trim().slice(0, 30);
+  if (!l || !name) return;
+  updateList(l.id, { syms: [...l.syms, `###${name}`] });
+  $('add-sec').value = '';
+  $addDlg.close();
+  toast(`Section ${name} added at the end. Drag it into place.`, 4000);
+});
+$('add-close').addEventListener('click', () => $addDlg.close());
+$addDlg.addEventListener('click', (e) => {
+  if (e.target === $addDlg) $addDlg.close(); // backdrop
+});
+$addDlg.addEventListener('close', () => {
+  renderListPicker();
+  renT(true);
+});
+
+function setSort(v) {
+  tSort = v;
+  $sortExg.querySelectorAll('[data-tsort]').forEach((x) => {
+    const on = x.dataset.tsort === v;
+    x.classList.toggle('on', on);
+    x.dataset.dir = on && v !== 'list' ? (tDir < 0 ? 'up' : 'down') : '';
+  });
+  scheduleSaveUiConfig();
+}
 
 const $sortExg = $('sort-exg');
 $sortExg?.addEventListener('click', (e) => {
   const b = e.target.closest('[data-tsort]');
   if (!b) return;
-  tSort = b.dataset.tsort;
-  $sortExg.querySelectorAll('[data-tsort]').forEach((x) => x.classList.toggle('on', x === b));
-  scheduleSaveUiConfig();
-  renT();
-});
-
-const $annotToggle = $('annot-toggle');
-const $annotClear = $('annot-clear');
-$annotToggle.addEventListener('click', () => {
-  annotDrawOn = !annotDrawOn;
-  $annotToggle.classList.toggle('on', annotDrawOn);
-  $annotToggle.setAttribute('aria-pressed', annotDrawOn ? 'true' : 'false');
-});
-$annotClear.addEventListener('click', (e) => {
-  e.stopPropagation();
-  annotStrokes.length = 0;
-  annotDrawing = null;
-  scheduleRedraw();
+  tDir = b.dataset.tsort === tSort && tSort !== 'list' ? -tDir : 1;
+  setSort(b.dataset.tsort);
+  renT(true);
 });
 
 window.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape' && annotDrawing) {
-    annotDrawing = null;
-    scheduleRedraw();
-  }
+  if (e.key === 'Escape') closeLayersMenu();
 });
 
 const CHART_COPY_TITLE = 'Copy chart as PNG to clipboard';
@@ -2319,6 +3238,7 @@ $chartCopy?.addEventListener('click', async () => {
     });
   } catch (e) {
     console.error(e);
+    toast('Could not create the image');
     $chartCopy.title = 'Could not create PNG';
     setTimeout(() => {
       $chartCopy.title = CHART_COPY_TITLE;
@@ -2339,12 +3259,14 @@ $chartCopy?.addEventListener('click', async () => {
         'image/png': Promise.resolve(png),
       }),
     ]);
+    toast('Chart copied');
     $chartCopy.title = 'Copied PNG';
     setTimeout(() => {
       $chartCopy.title = CHART_COPY_TITLE;
     }, 1600);
   } catch (e) {
     console.warn('clipboard:', e);
+    toast('Copying is blocked here. Use download instead.');
     $chartCopy.title = 'Clipboard blocked';
     setTimeout(() => {
       $chartCopy.title = CHART_COPY_TITLE;
@@ -2352,9 +3274,34 @@ $chartCopy?.addEventListener('click', async () => {
   }
 });
 
+const $chartDownload = $('chart-download');
+$chartDownload?.addEventListener('click', () => {
+  cv.toBlob((blob) => {
+    if (!blob) {
+      $chartDownload.title = 'Could not create PNG';
+      setTimeout(() => { $chartDownload.title = 'Download chart as PNG'; }, 2200);
+      return;
+    }
+    const d = new Date();
+    const p2 = (n) => String(n).padStart(2, '0');
+    const stamp = `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}_${p2(d.getHours())}${p2(d.getMinutes())}`;
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `heatrip_${sym.replace(':', '-')}_${tf}s_${stamp}.png`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  }, 'image/png', 1);
+});
+
 (async () => {
+  booted = true;
+  resize();
+  vis = targetVis = defaultVis();
   initTheme();
   loadUiConfig();
+  document.fonts?.ready.then(scheduleRedraw);
   syncToolbarFromState();
   $('theme-toggle')?.addEventListener('click', toggleTheme);
   $('tf-exg')?.addEventListener('click', (e) => {
@@ -2364,21 +3311,30 @@ $chartCopy?.addEventListener('click', async () => {
   });
   connectWS();
   await Promise.all([loadExchangeLogoManifest(), fetchT(), loadChart()]);
+  // The market saved last time may no longer be listed.
+  if (tickers.length && !tickers.some((t) => t.symbol === sym)) await switchSym('BTCUSDT');
   updSB();
   scheduleRedraw();
+  // The full list is only polled fast while it is on screen; otherwise it just feeds the 24h change.
+  let tick = 0;
   setInterval(() => {
-    if (document.visibilityState !== 'visible') return;
-    void fetchT();
+    const watching = allAlerts().length > 0;
+    if (document.visibilityState !== 'visible' && !watching) return;
+    const listShown = !phoneMq.matches || document.body.dataset.view === 'markets';
+    if (listShown || ++tick % (watching ? 2 : 8) === 0) void fetchT();
   }, 2000);
-  setInterval(refreshChartSilent, 180_000);
+  setInterval(refreshChartSilent, 60_000);
   setInterval(() => {
     if (ind.mirrorly) void refreshMirrorly();
+    if (document.visibilityState === 'visible') void refreshHyperdash();
   }, 45_000);
   setInterval(() => {
     if (document.visibilityState !== 'visible') return;
     if (ind.headlines) void fetchNews(ind.headlines);
   }, 120_000);
   if (ind.headlines) void fetchNews(ind.headlines);
+  if (ind.mirrorly) void refreshMirrorly();
+  void refreshHyperdash();
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState !== 'visible') return;
     void fetchT();

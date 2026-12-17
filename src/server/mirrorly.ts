@@ -60,15 +60,26 @@ export function mirrorlyProfileUrl(wallet: string): string {
 
 type DiskShape = { positions: Record<string, MirrorlyPosition> };
 
-function veloBase(chartSymbol: string): string {
-  return chartSymbol.replace(/USDT$/i, '').toUpperCase();
+/**
+ * One name per asset across exchanges: Hyperliquid's kPEPE and Bybit's 1000PEPEUSDT are both PEPE,
+ * and a stock is the same stock on any Hyperliquid dex. Stocks keep a prefix so that Seagate (STX)
+ * never matches the STX coin.
+ */
+export function assetKey(name: string): string {
+  const i = name.indexOf(':');
+  if (i >= 0) return `stock:${name.slice(i + 1).toUpperCase()}`;
+  return name.replace(/^k(?=[A-Z])/, '').replace(/^1000/, '').toUpperCase();
 }
 
+function veloBase(chartSymbol: string): string {
+  return assetKey(chartSymbol.replace(/USDT$/i, ''));
+}
+
+/** The asset a chart symbol (BTCUSDT, xyz:NVDA) stands for, comparable with `assetKey` of an exchange's coin name. */
+export const chartAssetKey = veloBase;
+
 function mirrorlyInstrumentBase(mlSymbol: string): string {
-  const s = mlSymbol.toUpperCase();
-  if (s.endsWith('USD')) return s.slice(0, -3);
-  if (s.endsWith('USDT')) return s.slice(0, -4);
-  return s;
+  return assetKey(mlSymbol.replace(/(USDT|USDC|USD)$/i, ''));
 }
 
 function parseMirrorTime(iso: string): number {
@@ -240,12 +251,17 @@ function applyFeed(obj: Record<string, unknown>) {
   prune();
 }
 
+/** Where the next batch starts, so every open position gets its turn. */
+let reconcileFrom = 0;
+
 async function reconcileOnce() {
   const openIds: string[] = [];
   for (const p of store.values()) {
     if (p.closedMs == null) openIds.push(p.positionId);
   }
-  const slice = openIds.slice(0, RECONCILE_BATCH);
+  if (reconcileFrom >= openIds.length) reconcileFrom = 0;
+  const slice = openIds.slice(reconcileFrom, reconcileFrom + RECONCILE_BATCH);
+  reconcileFrom += RECONCILE_BATCH;
   await Promise.all(
     slice.map(async (id) => {
       try {

@@ -1,6 +1,7 @@
 /ChatGPT Image*.png
 node_modules/
 data/mirrorly.json
+data/hyperdash.json
 .env
 .env.*
 !.env.example

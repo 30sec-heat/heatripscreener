@@ -39,13 +39,10 @@ export function downsampleCumToTf(cum1m, bars1m, barsDisp, tfSec) {
     while (i0 < bars1m.length && bars1m[i0].t < t0) i0++;
     return barsDisp.map((_, j) => cum1m[Math.min(i0 + j, cum1m.length - 1)] ?? 0);
   }
+  let j = -1;
   return barsDisp.map((bd) => {
     const tEnd = bd.t + tfMs - 1;
-    let j = -1;
-    for (let k = 0; k < bars1m.length; k++) {
-      if (bars1m[k].t <= tEnd) j = k;
-      else break;
-    }
+    while (j + 1 < bars1m.length && bars1m[j + 1].t <= tEnd) j++;
     return j >= 0 ? cum1m[j] : 0;
   });
 }
@@ -72,6 +69,7 @@ export function aggregatePerExOiToTf(perEx1m, bars1m, barsDisp, activeEx, tfSec)
   for (const ex of activeEx) {
     const src = perEx1m[ex] || [];
     const rows = [];
+    let k = 0;
     for (let i = 0; i < barsDisp.length; i++) {
       const td = barsDisp[i].t;
       const te = td + tfMs;
@@ -80,9 +78,8 @@ export function aggregatePerExOiToTf(perEx1m, bars1m, barsDisp, activeEx, tfSec)
       let oiL = Infinity;
       let oiC = 0;
       let any = false;
-      for (let k = 0; k < bars1m.length; k++) {
-        if (bars1m[k].t < td) continue;
-        if (bars1m[k].t >= te) break;
+      while (k < bars1m.length && bars1m[k].t < td) k++;
+      for (; k < bars1m.length && bars1m[k].t < te; k++) {
         const r = src[k];
         if (!r) continue;
         if (!any) {

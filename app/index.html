@@ -2,49 +2,74 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width,initial-scale=1.0">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="description" content="OI-weighted crypto perp screener and chart — heat.rip">
+<meta name="theme-color" content="#000000">
 <title>heat.rip · OI screener</title>
-<link rel="icon" href="/heat-logo.png" type="image/png">
-<link rel="apple-touch-icon" href="/heat-logo.png">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;0,9..40,700&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="icon" href="/heat-logo-192.png" type="image/png">
+<link rel="apple-touch-icon" href="/heat-logo-192.png">
 <link rel="stylesheet" href="/styles.css">
-<link rel="preload" href="/api/tickers" as="fetch">
+<link rel="modulepreload" href="/js/main.js">
+<link rel="modulepreload" href="/js/alerts.js">
+<link rel="modulepreload" href="/js/watchlists.js">
+<link rel="modulepreload" href="/js/hl-wallet.js">
+<link rel="modulepreload" href="/js/constants.js">
+<link rel="modulepreload" href="/js/chart-theme.js">
+<link rel="modulepreload" href="/js/format.js">
+<link rel="modulepreload" href="/js/oi.js">
+<link rel="modulepreload" href="/js/net-ls.js">
+<link rel="modulepreload" href="/js/sniper.js">
+<link rel="modulepreload" href="/js/draw.js">
+<link rel="modulepreload" href="/js/drawings.js">
+<link rel="modulepreload" href="/js/timeframe.js">
+<link rel="modulepreload" href="/js/chart-grid.js">
+<link rel="modulepreload" href="/js/chart-time-x.js">
+<link rel="modulepreload" href="/js/mirrorly-geometry.js">
+<link rel="modulepreload" href="/js/mirrorly-ui.js">
+<link rel="modulepreload" href="/js/news-ui.js">
+<link rel="modulepreload" href="/js/chart-osc-panel.js">
+<link rel="modulepreload" href="/js/oscillator.js">
+<link rel="modulepreload" href="/js/rsi.js">
 </head>
-<body class="min-h-0">
+<body class="min-h-0" data-view="chart">
 
 <header id="header" class="shrink-0">
   <nav class="ftx-toolbar" aria-label="Chart controls">
     <div class="ftx-brand">
       <a href="/" class="brand-link" aria-label="heat.rip — OI screener">
-        <img src="/heat-logo.png" alt="" class="brand-logo" width="1024" height="1024" decoding="async">
+        <img src="/heat-logo-192.png" alt="" class="brand-logo" width="192" height="192" decoding="async">
       </a>
-      <span class="pair" id="pl">BTC/USDT</span>
+      <button type="button" class="pair" id="pair-btn" aria-label="Choose market"><span id="pl">BTC/USDT</span><span class="pair-caret" aria-hidden="true">▾</span></button>
+      <span class="hdr-quote"><span id="hdr-price"></span><span id="hdr-chg"></span></span>
     </div>
+    <div class="toolbar-break" aria-hidden="true"></div>
     <div class="segmented shrink-0" id="tf-exg" role="group" aria-label="Chart timeframe">
       <button type="button" class="seg-btn on" data-tf="60">1m</button>
       <button type="button" class="seg-btn" data-tf="300">5m</button>
+      <button type="button" class="seg-btn" data-tf="900">15m</button>
+      <button type="button" class="seg-btn" data-tf="3600">1h</button>
     </div>
-    <span class="field-label">Indicators</span>
     <details class="layers-dd" id="layers-dd" aria-label="Chart indicators menu">
       <summary class="seg-btn layers-sum">Indicators ▾</summary>
       <div class="layers-panel">
         <label class="layer-opt" title="Cumulative net longs (USD OI vs price)"><input type="checkbox" data-ind="netlongs" checked> Net longs</label>
         <label class="layer-opt" title="Cumulative net shorts (USD OI vs price)"><input type="checkbox" data-ind="netshorts" checked> Net shorts</label>
-        <label class="layer-opt" title="Volume/range percentile osc + RSI arrows + σ-move flags"><input type="checkbox" data-ind="osc" checked> PCT oscillator</label>
+        <label class="layer-opt" title="Volume/range percentile osc + RSI arrows + σ-move flags"><input type="checkbox" data-ind="osc"> PCT oscillator</label>
         <label class="layer-opt" title="Open interest candles (USD)"><input type="checkbox" data-ind="oi"> Open Interest</label>
-        <label class="layer-opt" title="Mean reversion after vol/range/OI spikes (p50 vs p95)"><input type="checkbox" data-ind="sniper" checked> Sniper</label>
+        <label class="layer-opt" title="Mean reversion after vol/range/OI spikes (p50 vs p95)"><input type="checkbox" data-ind="sniper"> Sniper</label>
         <label class="layer-opt" title="Reversion screener: $ vol &gt; p95 + RSI extremes"><input type="checkbox" data-ind="rev"> Rev screener</label>
         <label class="layer-opt" title="Vol range % p99 crossover + RSI"><input type="checkbox" data-ind="vrng"> R% vol sniper</label>
         <label class="layer-opt" title="Volume bars blended in the price pane (under candles)"><input type="checkbox" data-ind="volume"> Volume (main)</label>
         <label class="layer-opt" title="Per-venue lines for OI / net L−S"><input type="checkbox" data-ind="split"> Split by venue</label>
         <label class="layer-opt"><input type="checkbox" data-ind="headlines"> Headlines</label>
-        <label class="layer-opt"><input type="checkbox" data-ind="mirrorly"> Mirrorly</label>
+        <label class="layer-opt"><input type="checkbox" data-ind="mirrorly" checked> Mirrorly</label>
+        <label class="layer-opt" title="Hyperdash 'Very profitable' wallets (+$100K to +$1M all-time PnL): positions of $100K or more"><input type="checkbox" data-ind="hdprofit" checked> HD winners</label>
+        <label class="layer-opt" title="Hyperdash 'Very unprofitable' wallets (-$100K to -$1M all-time PnL): positions of $100K or more"><input type="checkbox" data-ind="hdloss" checked> HD losers</label>
         <label class="layer-opt"><input type="checkbox" data-ind="obwalls"> OB walls</label>
       </div>
     </details>
+    <div class="toolbar-more">
+    <div id="venues">
     <span class="field-label">Venues</span>
     <div class="segmented shrink-0" id="exg" role="group" aria-label="Exchanges">
       <button type="button" class="seg-btn on" data-ex="binance-futures">Bin</button>
@@ -53,15 +78,19 @@
       <button type="button" class="seg-btn on" data-ex="deribit">Drb</button>
       <button type="button" class="seg-btn on" data-ex="hyperliquid">HL</button>
     </div>
-    <span class="field-label">Ink</span>
-    <div class="segmented shrink-0" role="group" aria-label="Annotations">
-      <button type="button" class="seg-btn" id="annot-toggle" aria-pressed="false" title="Freehand ink on chart (incl. indicators). Toggle off to resize panels.">Draw</button>
-      <button type="button" class="seg-btn ico" id="annot-clear" aria-label="Clear circles" title="Clear circles">×</button>
+    </div>
     </div>
     <div class="spacer"></div>
     <div class="toolbar-end" role="group" aria-label="Chart view">
+      <button type="button" id="alert-btn" class="toolbar-ico-btn" aria-label="Price alerts" title="Price alerts" aria-haspopup="dialog">
+        <svg class="h-[1.1rem] w-[1.1rem] sm:h-5 sm:w-5" xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>
+        <span id="alert-count" hidden></span>
+      </button>
       <button type="button" id="chart-copy" class="toolbar-ico-btn" aria-label="Copy chart as PNG" title="Copy chart as PNG to clipboard">
         <svg class="h-[1.1rem] w-[1.1rem] sm:h-5 sm:w-5" xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+      </button>
+      <button type="button" id="chart-download" class="toolbar-ico-btn" aria-label="Download chart as PNG" title="Download chart as PNG">
+        <svg class="h-[1.1rem] w-[1.1rem] sm:h-5 sm:w-5" xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
       </button>
       <button type="button" id="theme-toggle" class="toolbar-ico-btn" aria-pressed="false" title="Use light theme" aria-label="Use light theme">
         <svg class="theme-ico-sun h-[1.1rem] w-[1.1rem] sm:h-5 sm:w-5" xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
@@ -73,24 +102,113 @@
 
 <div id="main">
   <div class="chart-card">
+    <div id="dtools" role="toolbar" aria-label="Drawing tools" aria-orientation="vertical"></div>
     <div id="cw">
-      <canvas id="cv" title="Scroll to zoom, drag to pan, double-click to reset."></canvas>
+      <canvas id="cv" tabindex="0" role="img" aria-label="Price chart. Scroll or pinch to zoom, drag to pan, double-click or double-tap to reset. Keys: arrows pan, plus and minus zoom, 0 resets."></canvas>
+      <div id="dsel" role="toolbar" aria-label="Drawing style" hidden></div>
+      <div id="stale" role="status" hidden>Reconnecting. Prices may be out of date.</div>
       <div id="sbw"><div id="sbt"></div></div>
     </div>
   </div>
   <aside class="sidebar-card" id="tp" aria-label="Markets">
     <div id="ts" class="mkt-ts">
-      <input type="search" placeholder="Search markets" id="si" autocomplete="off">
+      <div class="list-bar">
+        <select id="list-pick" aria-label="Watchlist"></select>
+        <button type="button" id="list-edit" class="list-btn" aria-label="Edit watchlist" title="Edit watchlist" hidden>✎</button>
+        <button type="button" id="list-add" class="list-btn" aria-label="Add tickers" title="Add tickers" hidden>+</button>
+        <button type="button" id="list-new" class="list-btn list-btn-text">New list</button>
+      </div>
+      <input type="search" aria-label="Search markets" placeholder="Search markets" title="Search markets (press /)" id="si" autocomplete="off">
       <div class="segmented shrink-0" id="sort-exg" role="group" aria-label="Sort tickers">
-        <button type="button" class="seg-btn on" data-tsort="vol" title="By 24h quote volume">Vol</button>
-        <button type="button" class="seg-btn" data-tsort="chg" title="By 24h change % (biggest gainers first)">%</button>
-        <button type="button" class="seg-btn" data-tsort="alpha" title="Alphabetical">A–Z</button>
+        <button type="button" class="seg-btn" id="sort-mine" data-tsort="list" title="My order (drag to change)" hidden>Mine</button>
+        <button type="button" class="seg-btn on" data-tsort="vol" title="By 24h volume. Click again to reverse.">Vol</button>
+        <button type="button" class="seg-btn" data-tsort="chg" title="By 24h change. Click again to reverse.">%</button>
+        <button type="button" class="seg-btn" data-tsort="alpha" title="Alphabetical. Click again to reverse.">A–Z</button>
       </div>
     </div>
+    <button type="button" id="keep-order" hidden>Save this order as mine</button>
     <div id="tl" class="min-h-0 flex-1 overflow-y-auto"></div>
   </aside>
 </div>
 
+<nav id="mtabs" aria-label="View">
+  <button type="button" data-goto="chart" class="on" aria-current="page">
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M7 4v3m0 8v5M17 4v5m0 7v4"/><rect x="4.5" y="7" width="5" height="8" rx="1"/><rect x="14.5" y="9" width="5" height="7" rx="1"/></svg>
+    Chart
+  </button>
+  <button type="button" data-goto="markets">
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+    Markets
+  </button>
+</nav>
+
+<dialog id="alerts-dlg" class="dlg" aria-labelledby="alerts-h">
+  <div class="dlg-head">
+    <h2 id="alerts-h">Price alerts</h2>
+    <button type="button" id="alerts-close" class="dlg-x" aria-label="Close">×</button>
+  </div>
+  <form id="alerts-form" novalidate>
+    <label for="alert-price" id="alert-label">Alert price</label>
+    <div class="dlg-row">
+      <input id="alert-price" type="text" inputmode="decimal" autocomplete="off" aria-describedby="alert-err">
+      <button type="submit" class="dlg-add">Add alert</button>
+    </div>
+    <p id="alert-err" class="dlg-err" role="alert"></p>
+  </form>
+  <ul id="alerts-list"></ul>
+  <p class="dlg-note">Alerts are saved in this browser and only ring while heat.rip is open.</p>
+</dialog>
+
+<dialog id="text-dlg" class="dlg" aria-labelledby="text-h">
+  <div class="dlg-head">
+    <h2 id="text-h">Text</h2>
+    <button type="button" class="dlg-x" aria-label="Close">×</button>
+  </div>
+  <form class="dlg-row" novalidate>
+    <input type="text" maxlength="120" aria-label="Text to place on the chart" autocomplete="off" enterkeyhint="done">
+    <button type="submit" class="dlg-add">Place</button>
+  </form>
+</dialog>
+
+<dialog id="add-dlg" class="dlg" aria-labelledby="add-h">
+  <div class="dlg-head">
+    <h2 id="add-h">Add tickers</h2>
+    <button type="button" id="add-close" class="dlg-x" aria-label="Close">×</button>
+  </div>
+  <input id="add-q" type="search" aria-label="Search tickers" placeholder="Search, then click to add" autocomplete="off" autocapitalize="characters" spellcheck="false">
+  <div class="segmented" id="add-kind" role="group" aria-label="Type">
+    <button type="button" class="seg-btn on" data-kind="">All</button>
+    <button type="button" class="seg-btn" data-kind="@crypto">Crypto</button>
+    <button type="button" class="seg-btn" data-kind="@stocks">Stocks</button>
+  </div>
+  <div id="add-res"></div>
+  <form id="add-sec-form" class="dlg-row" novalidate>
+    <input id="add-sec" type="text" maxlength="30" aria-label="Section name" placeholder="Section name, e.g. Majors" autocomplete="off">
+    <button type="submit" class="dlg-alt">Add section</button>
+  </form>
+</dialog>
+
+<dialog id="list-dlg" class="dlg" aria-labelledby="list-h">
+  <div class="dlg-head">
+    <h2 id="list-h">New watchlist</h2>
+    <button type="button" id="list-close" class="dlg-x" aria-label="Close">×</button>
+  </div>
+  <form id="list-form" novalidate>
+    <label for="list-name">Name</label>
+    <input id="list-name" type="text" maxlength="40" autocomplete="off" aria-describedby="list-err">
+    <label for="list-syms">Markets (optional)</label>
+    <textarea id="list-syms" rows="4" autocapitalize="characters" spellcheck="false" placeholder="BTC, ETH, SOL, a TradingView export, or your Hyperliquid address (0x…) to add what you traded"></textarea>
+    <p id="list-err" class="dlg-err" role="alert"></p>
+    <div class="dlg-row">
+      <button type="submit" id="list-save" class="dlg-add">Create list</button>
+      <button type="button" id="list-copy" class="dlg-alt" hidden>Copy</button>
+      <button type="button" id="list-del" class="dlg-alt dlg-del" hidden>Delete list</button>
+    </div>
+  </form>
+  <p class="dlg-note">Watchlists are saved in this browser. To move one to another device, use Copy and paste it there.</p>
+</dialog>
+
+<div id="toast" role="status" aria-live="polite"></div>
 <div id="mirrorly-tip" class="mirrorly-tip" hidden></div>
 <div id="news-tip" class="mirrorly-tip" hidden></div>
 <script type="module" src="/js/main.js"></script>

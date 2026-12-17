@@ -1,4 +1,5 @@
 import { getActiveChartSymbols } from '../shared/active-subscriptions.js';
+import { getMarket } from '../shared/markets.js';
 
 const BINANCE_FAPI = 'https://fapi.binance.com';
 const IDLE_MS = 10_000;
@@ -73,7 +74,7 @@ export function startOIPoller(timeframes: number[], intervalMs = 60_000) {
       setTimeout(poll, Math.min(bannedUntil - Date.now() + 2000, 60000));
       return;
     }
-    const symbols = [...getActiveChartSymbols()];
+    const symbols = [...getActiveChartSymbols()].filter((s) => !getMarket(s)?.hl); // Binance markets only
     if (!symbols.length) {
       setTimeout(poll, IDLE_MS);
       return;

@@ -1,116 +1,65 @@
 import http from 'http';
 import fs from 'fs';
 import path from 'path';
+import zlib from 'zlib';
 import { fileURLToPath } from 'url';
 import { SERVER_PORT, SYMBOLS, TIMEFRAMES } from '../shared/config.js';
-import { fetchPerpUsdtTickerRows } from '../shared/binance-markets.js';
+import { fetchMarketRows, getMarket, getMarkets, setMarkets, withHlPrices, type Market } from '../shared/markets.js';
+import { startHyperliquidWs } from '../shared/hyperliquid.js';
 import { BUNDLED_TICKERS } from '../data/bundled-tickers.gen.js';
 import { setupWebSocket } from './ws-handler.js';
 import { startOIPoller, isBanned, checkBanResponse } from '../ingestion/oi-poller.js';
 import { startVeloLivePoller } from '../ingestion/velo-live-bars.js';
 import { applyLiveTickerOverlay, startBinanceMiniTickerWs } from '../ingestion/binance-mini-ticker-ws.js';
 import { getNewsItems, startNewsTelegramPoller } from '../ingestion/news-telegram.js';
-import {
-  fetchVeloRaw,
-  ALL_EXCHANGES,
-  buildAggregatedOISymbol,
-  buildPerVenueOISymbol,
-  sleep,
-} from '../shared/velo.js';
+import { ALL_EXCHANGES } from '../shared/velo.js';
+import { buildChartHistory } from './chart-history.js';
 import {
   startMirrorlyIngestion,
   getMirrorlyForChartSymbol,
   mirrorlyProfileUrl,
 } from './mirrorly.js';
+import {
+  startHyperdashIngestion,
+  getHyperdashForChartSymbol,
+  hyperdashProfileUrl,
+  hyperdashStatus,
+  HYPERDASH_COHORTS,
+} from './hyperdash.js';
 import { fetchWallSegments } from './tapesurf-walls.js';
+import { handleAuth } from './auth.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const APP_DIR = path.resolve(__dirname, '../../app');
 
 const MIME: Record<string, string> = {
   '.html': 'text/html', '.js': 'application/javascript', '.css': 'text/css',
-  '.json': 'application/json', '.png': 'image/png', '.svg': 'image/svg+xml',
+  '.json': 'application/json', '.png': 'image/png', '.svg': 'image/svg+xml', '.jpg': 'image/jpeg',
 };
 
-// 1m price + 1m OI (Velo). One range call returns full granular candles; higher TFs re-aggregated in the client.
-const PRICE_RES = 1;
-const OI_RES = 1;
-
-async function fetchVelo(symbol: string, res: number, begin: number, end: number) {
-  return fetchVeloRaw(symbol, res, begin, end);
-}
-
-function pushOiRows(dst: { t: number; o: number; h: number; l: number; c: number }[], rows: number[][]) {
-  for (const r of rows) dst.push({ t: r[0], o: r[1], h: r[2], l: r[3], c: r[4] });
-}
-
-async function buildChartPayloadOnce(
-  symbol: string,
-  hours: number,
-  perVenueOi: boolean,
-  now: number,
+/** Send text/JSON, gzipped when the client accepts it. */
+function sendCompressed(
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+  headers: Record<string, string>,
+  body: string | Buffer,
 ) {
-  const begin = now - hours * 3600000;
-
-  const oiByEx: Record<string, { t: number; o: number; h: number; l: number; c: number }[]> = {};
-  for (const ex of ALL_EXCHANGES) oiByEx[ex] = [];
-
-  const priceP = fetchVelo(symbol, PRICE_RES, begin, now);
-  const oiP = perVenueOi
-    ? Promise.all(
-        ALL_EXCHANGES.map(async (ex) => {
-          try {
-            const rows = await fetchVelo(buildPerVenueOISymbol(symbol, ex), OI_RES, begin, now);
-            return { ex, rows } as const;
-          } catch {
-            return { ex, rows: [] as number[][] } as const;
-          }
-        }),
-      )
-    : fetchVelo(buildAggregatedOISymbol(symbol), OI_RES, begin, now).catch(() => [] as number[][]);
-
-  const [priceArr, oiOut] = await Promise.all([priceP, oiP]);
-
-  const priceBars = [...priceArr].sort((a, b) => a[0] - b[0]);
-
-  if (perVenueOi) {
-    for (const { ex, rows } of oiOut as { ex: string; rows: number[][] }[]) pushOiRows(oiByEx[ex], rows);
-  } else {
-    pushOiRows(oiByEx[ALL_EXCHANGES[0]], oiOut as number[][]);
+  const h: Record<string, string> = { ...headers, Vary: 'Accept-Encoding' };
+  if (body.length < 1024 || !/\bgzip\b/.test(String(req.headers['accept-encoding'] ?? ''))) {
+    res.writeHead(200, h);
+    res.end(body);
+    return;
   }
-
-  const bars = priceBars.map((r: number[]) => ({
-    t: r[0] * 1000,
-    o: r[1],
-    h: r[2],
-    l: r[3],
-    c: r[4],
-    v: r[5] ?? 0,
-  }));
-
-  return { bars, oiByEx };
-}
-
-/** Velo often times out or returns [] for long ranges from cloud IPs — retry with shorter windows. */
-async function buildChartPayload(symbol: string, hours: number, perVenueOi: boolean) {
-  const now = Date.now();
-  const tiers = [hours, Math.min(hours, 8), Math.min(hours, 4), 2, 1];
-  const tried = new Set<number>();
-  let last: Awaited<ReturnType<typeof buildChartPayloadOnce>> | undefined;
-  for (const h of tiers) {
-    const hn = Math.max(1, Math.min(72, h));
-    if (tried.has(hn)) continue;
-    tried.add(hn);
-    last = await buildChartPayloadOnce(symbol, hn, perVenueOi, now);
-    if (last.bars.length > 0) return last;
-    await sleep(250);
-  }
-  return last ?? buildChartPayloadOnce(symbol, 1, perVenueOi, now);
+  zlib.gzip(body, { level: 5 }, (err, out) => {
+    if (!err) h['Content-Encoding'] = 'gzip';
+    res.writeHead(200, h);
+    res.end(err ? body : out);
+  });
 }
 
 const TICKERS_SNAPSHOT = path.join(APP_DIR, 'tickers.json');
 
-function readTickerSnapshot(): any[] {
+function readTickerSnapshot(): Market[] {
   if (BUNDLED_TICKERS.length > 0) return BUNDLED_TICKERS.map((t) => ({ ...t }));
   try {
     const raw = fs.readFileSync(TICKERS_SNAPSHOT, 'utf8');
@@ -122,16 +71,16 @@ function readTickerSnapshot(): any[] {
   return [];
 }
 
-let tickerCache: any[] = readTickerSnapshot();
+setMarkets(readTickerSnapshot());
 
 async function refreshTickers() {
   if (!isBanned()) {
-    const rows = await fetchPerpUsdtTickerRows();
+    const rows = await fetchMarketRows();
     if (rows && rows.length > 0) {
-      tickerCache = rows;
+      setMarkets(rows);
       try {
         fs.mkdirSync(path.dirname(TICKERS_SNAPSHOT), { recursive: true });
-        fs.writeFileSync(TICKERS_SNAPSHOT, JSON.stringify(tickerCache));
+        fs.writeFileSync(TICKERS_SNAPSHOT, JSON.stringify(rows));
       } catch {
         /* read-only fs */
       }
@@ -149,8 +98,30 @@ async function refreshTickers() {
   setTimeout(refreshTickers, 12_000);
 }
 
-const server = http.createServer(async (req, res) => {
-  const url = new URL(req.url ?? '/', `http://localhost:${SERVER_PORT}`);
+function isKnownSymbol(s: unknown): s is string {
+  return typeof s === 'string' && getMarket(s) !== undefined;
+}
+
+/** One bad request must never take the server down. */
+const server = http.createServer((req, res) => {
+  handleRequest(req, res).catch((e) => {
+    console.error('[http]', req.method, e?.message ?? e);
+    if (!res.headersSent) res.writeHead(500);
+    res.end();
+  });
+});
+
+async function handleRequest(req: http.IncomingMessage, res: http.ServerResponse) {
+  let url: URL;
+  try {
+    url = new URL(req.url ?? '/', `http://localhost:${SERVER_PORT}`);
+  } catch {
+    res.writeHead(400); res.end('Bad Request');
+    return;
+  }
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
 
   /** Railway/orchestrator probes — no disk, finishes before static routes (unblocks queued deploys). */
   if (url.pathname === '/health' || url.pathname === '/healthz') {
@@ -162,23 +133,29 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
-  // Returns { bars: [...], oiByEx: { "binance-futures": [{t,o,h,l,c},...], ... } }
-  // Frontend computes net L/S, aggregated OI, and split views locally
+  if (await handleAuth(req, res, url.pathname)) return;
+
+  // Returns { bars, oiByEx, segments }: the finest rows available for the timeframe (see chart-history.ts).
+  // The client computes net L/S on them and aggregates to the timeframe.
   if (url.pathname === '/api/chart') {
     const symbol = url.searchParams.get('symbol') ?? 'BTCUSDT';
-    const hours = Math.min(
-      Math.max(1, parseFloat(url.searchParams.get('hours') ?? '34') || 34),
-      72,
-    );
+    const tfSec = Number(url.searchParams.get('tf')) || 60;
     const perVenueOi = url.searchParams.get('perVenueOi') === '1';
-
+    const venues = (url.searchParams.get('venues') ?? '').split(',');
+    if (!isKnownSymbol(symbol)) {
+      res.writeHead(404); res.end('Unknown symbol');
+      return;
+    }
     try {
-      const { bars, oiByEx } = await buildChartPayload(symbol, hours, perVenueOi);
-
-      res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
-      res.end(JSON.stringify({ bars, oiByEx }));
+      const payload = await buildChartHistory(symbol, tfSec, perVenueOi, venues);
+      sendCompressed(
+        req,
+        res,
+        { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' },
+        JSON.stringify(payload),
+      );
     } catch (e: any) {
-      res.writeHead(500); res.end(e.message);
+      res.writeHead(502); res.end(e.message);
     }
     return;
   }
@@ -192,12 +169,16 @@ const server = http.createServer(async (req, res) => {
     res.end(JSON.stringify(SYMBOLS)); return;
   }
   if (url.pathname === '/api/tickers' || url.pathname === '/tickers.json') {
-    res.writeHead(200, {
-      'Content-Type': 'application/json',
-      'Access-Control-Allow-Origin': '*',
-      'Cache-Control': 'public, max-age=2',
-    });
-    res.end(JSON.stringify(applyLiveTickerOverlay(tickerCache)));
+    sendCompressed(
+      req,
+      res,
+      {
+        'Content-Type': 'application/json',
+        'Access-Control-Allow-Origin': '*',
+        'Cache-Control': 'public, max-age=2',
+      },
+      JSON.stringify(withHlPrices(applyLiveTickerOverlay(getMarkets()))),
+    );
     return;
   }
 
@@ -212,15 +193,22 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (url.pathname === '/api/tapesurf-walls') {
-    const symbol = (url.searchParams.get('symbol') ?? 'BTCUSDT').toUpperCase();
+    const symbol = url.searchParams.get('symbol') ?? 'BTCUSDT';
     const fromMs = parseInt(url.searchParams.get('fromMs') ?? '', 10);
     const toMs = parseInt(url.searchParams.get('toMs') ?? '', 10);
     const topPerSide = parseInt(url.searchParams.get('top') ?? '4', 10);
     const minNotionalUsd = parseInt(url.searchParams.get('minUsd') ?? '350000', 10);
 
-    if (!Number.isFinite(fromMs) || !Number.isFinite(toMs) || toMs <= fromMs) {
+    if (!Number.isFinite(fromMs) || !Number.isFinite(toMs) || toMs <= fromMs || !isKnownSymbol(symbol)) {
       res.writeHead(400, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
-      res.end(JSON.stringify({ error: 'fromMs and toMs required', segments: [] }));
+      res.end(JSON.stringify({ error: 'known symbol, fromMs and toMs required', segments: [] }));
+      return;
+    }
+
+    if (getMarket(symbol)?.hl) {
+      // The walls feed only covers Binance markets.
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
+      res.end(JSON.stringify({ segments: [] }));
       return;
     }
 
@@ -273,20 +261,68 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
+  // Same row shape as /api/mirrorly, so the chart draws both kinds of marker the same way.
+  if (url.pathname === '/api/hyperdash') {
+    const symbol = url.searchParams.get('symbol') ?? 'BTCUSDT';
+    const positions = getHyperdashForChartSymbol(symbol).map((p) => ({
+      source: 'hyperdash',
+      positionId: p.id,
+      symbol: p.coin,
+      side: p.side,
+      entryPrice: p.entryPrice,
+      firstEntryPrice: p.firstEntryPrice,
+      exitPrice: p.exitPrice,
+      notionalUsd: p.notional,
+      name: p.name || `${p.wallet.slice(0, 6)}…${p.wallet.slice(-4)}`,
+      opened: new Date(p.openedMs!).toISOString(),
+      openedExact: p.openExact,
+      closed: p.closedMs != null ? new Date(p.closedMs).toISOString() : null,
+      exchangeRef: 'Hyperliquid',
+      exchangeIdentifier: p.wallet,
+      unrealizedPnl: p.unrealizedPnl,
+      realizedPnl: p.realizedPnl,
+      cohort: p.cohort,
+      cohortLabel: HYPERDASH_COHORTS[p.cohort].label,
+      traderPnl: p.traderPnl,
+      profileUrl: hyperdashProfileUrl(p.wallet),
+    }));
+    res.writeHead(200, {
+      'Content-Type': 'application/json',
+      'Access-Control-Allow-Origin': '*',
+      'Cache-Control': 'public, max-age=8',
+    });
+    res.end(JSON.stringify({ positions, status: hyperdashStatus() }));
+    return;
+  }
+
   let filePath = path.join(APP_DIR, url.pathname === '/' ? 'index.html' : url.pathname);
   const ext = path.extname(filePath);
-  try { const data = fs.readFileSync(filePath); res.writeHead(200, { 'Content-Type': MIME[ext] ?? 'application/octet-stream' }); res.end(data); }
-  catch { res.writeHead(404); res.end('Not Found'); }
-});
+  try {
+    const st = fs.statSync(filePath);
+    const isImage = ext === '.png' || ext === '.svg' || ext === '.jpg';
+    const headers: Record<string, string> = {
+      'Content-Type': MIME[ext] ?? 'application/octet-stream',
+      // Code is revalidated on every load so a deploy shows up at once; images are reused for a day.
+      'Cache-Control': isImage ? 'private, max-age=86400' : 'private, no-cache',
+      ETag: `W/"${st.size.toString(16)}-${Math.floor(st.mtimeMs).toString(16)}"`,
+    };
+    if (req.headers['if-none-match'] === headers.ETag) { res.writeHead(304, headers); res.end(); return; }
+    const data = fs.readFileSync(filePath);
+    if (isImage && ext !== '.svg') { res.writeHead(200, headers); res.end(data); }
+    else sendCompressed(req, res, headers, data);
+  } catch { res.writeHead(404); res.end('Not Found'); }
+}
 
-setupWebSocket(server);
+setupWebSocket(server, isKnownSymbol);
 
 server.listen(SERVER_PORT, '0.0.0.0', () => {
   console.log(`[heat.rip] listening on :${SERVER_PORT}`);
   void refreshTickers();
   startBinanceMiniTickerWs();
+  startHyperliquidWs();
   startNewsTelegramPoller();
   startMirrorlyIngestion();
+  startHyperdashIngestion();
   startVeloLivePoller();
   startOIPoller(TIMEFRAMES, 60000);
 });

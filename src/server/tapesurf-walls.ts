@@ -52,6 +52,7 @@ async function fetchOrderBookAvro(bytes: {
   u.searchParams.set('to', bytes.toIso);
   const r = await fetch(u.toString(), {
     headers: { Accept: 'application/json, application/octet-stream, */*' },
+    signal: AbortSignal.timeout(15_000),
   });
   if (!r.ok) {
     const t = await r.text().catch(() => '');

@@ -154,7 +154,7 @@ html,
   -o-tab-size: 4;
      tab-size: 4;
   /* 3 */
-  font-family: "DM Sans", system-ui, -apple-system, sans-serif;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Trebuchet MS", Roboto, Ubuntu, sans-serif;
   /* 4 */
   font-feature-settings: normal;
   /* 5 */
@@ -243,7 +243,7 @@ code,
 kbd,
 samp,
 pre {
-  font-family: "IBM Plex Mono", ui-monospace, monospace;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Trebuchet MS", Roboto, Ubuntu, sans-serif;
   /* 1 */
   font-feature-settings: normal;
   /* 2 */
@@ -555,21 +555,22 @@ video {
 }
 
 :root {
-  --bg: #0b0e11;
-  --bg-elev: #12161c;
-  --bg-panel: #1e2329;
-  --bg-hover: #2b3139;
-  --border: #2b3139;
-  --border-light: #3f444d;
-  --text: #eaecef;
-  --muted: #848e9c;
-  --faint: #5e6673;
-  --accent: #f0b90b;
-  --accent-glow: rgba(240, 185, 11, 0.35);
-  --accent-soft: rgba(240, 185, 11, 0.12);
-  --green: #0ecb81;
-  --red: #f6465d;
-  --sb-fade: rgba(11, 14, 17, 0.97);
+  /* Dark: TradingView's black look. Neutral greys, blue accent, its green and red. */
+  --bg: #000000;
+  --bg-elev: #0c0e12;
+  --bg-panel: #000000;
+  --bg-hover: #1e222d;
+  --border: #1e222d;
+  --border-light: #2a2e39;
+  --text: #d1d4dc;
+  --muted: #9598a1;
+  --faint: #868993;
+  --accent: #5b9cf6;
+  --accent-glow: rgba(41, 98, 255, 0.4);
+  --accent-soft: rgba(41, 98, 255, 0.18);
+  --green: #22ab94;
+  --red: #f7525f;
+  --sb-fade: rgba(0, 0, 0, 0.97);
 }
 
 html {
@@ -585,13 +586,13 @@ html[data-theme='light'] {
   --border: #e6e8ea;
   --border-light: #d9dde1;
   --text: #1e2329;
-  --muted: #707a8a;
-  --faint: #98a2b3;
-  --accent: #c99400;
+  --muted: #5b6575;
+  --faint: #667080;
+  --accent: #8a6400;
   --accent-glow: rgba(201, 148, 0, 0.28);
   --accent-soft: rgba(240, 185, 11, 0.14);
-  --green: #0ecb81;
-  --red: #f6465d;
+  --green: #087a4d;
+  --red: #c9283f;
   --sb-fade: rgba(255, 255, 255, 0.97);
 }
 
@@ -602,8 +603,9 @@ body {
   width: 100%;
   flex-direction: column;
   overflow: hidden;
+  overscroll-behavior: none;
   background-color: var(--bg);
-  font-family: "DM Sans", system-ui, -apple-system, sans-serif;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Trebuchet MS", Roboto, Ubuntu, sans-serif;
   font-size: 1rem;
   line-height: 1.5rem;
   color: var(--text);
@@ -613,7 +615,6 @@ body {
   z-index: 20;
   display: flex;
   min-height: 44px;
-  flex-wrap: wrap;
   align-items: center;
   gap: 0.5rem;
   border-bottom-width: 1px;
@@ -647,32 +648,23 @@ body {
 }
 
 .ftx-brand {
-  margin-bottom: 0.5rem;
   display: flex;
-  width: 100%;
   flex-shrink: 0;
   align-items: center;
   gap: 0.5rem;
-  border-bottom-width: 1px;
   border-color: var(--border);
-  padding-bottom: 0.5rem;
 }
 
 @media (min-width: 640px) {
   .ftx-brand {
-    margin-bottom: 0px;
     margin-right: 0.25rem;
-    width: auto;
     gap: 0.75rem;
-    border-bottom-width: 0px;
-    border-right-width: 1px;
-    padding-bottom: 0px;
-    padding-right: 0.875rem;
   }
 }
 
 @media (min-width: 768px) {
   .ftx-brand {
+    border-right-width: 1px;
     padding-right: 1rem;
   }
 }
@@ -711,6 +703,11 @@ html[data-theme='dark'] .brand-logo {
 
 .pair {
   margin-left: 0.25rem;
+  display: inline-flex;
+  cursor: pointer;
+  align-items: center;
+  gap: 0.375rem;
+  white-space: nowrap;
   border-radius: 3px;
   border-width: 1px;
   border-color: color-mix(in srgb,var(--accent) 28%,transparent);
@@ -719,7 +716,7 @@ html[data-theme='dark'] .brand-logo {
   padding-right: 0.5rem;
   padding-top: 0.25rem;
   padding-bottom: 0.25rem;
-  font-family: "IBM Plex Mono", ui-monospace, monospace;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Trebuchet MS", Roboto, Ubuntu, sans-serif;
   font-size: 0.875rem;
   line-height: 1.25rem;
   font-weight: 500;
@@ -816,7 +813,7 @@ html[data-theme='light'] .layers-panel {
   padding-right: 0.25rem;
   padding-top: 0.5rem;
   padding-bottom: 0.5rem;
-  font-family: "IBM Plex Mono", ui-monospace, monospace;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Trebuchet MS", Roboto, Ubuntu, sans-serif;
   font-size: 0.875rem;
   line-height: 1.25rem;
   color: var(--text);
@@ -864,7 +861,7 @@ html[data-theme='light'] .layers-panel {
   padding-right: 0.625rem;
   padding-top: 0.5rem;
   padding-bottom: 0.5rem;
-  font-family: "IBM Plex Mono", ui-monospace, monospace;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Trebuchet MS", Roboto, Ubuntu, sans-serif;
   font-size: 0.875rem;
   line-height: 1.25rem;
   font-weight: 500;
@@ -920,20 +917,12 @@ html[data-theme='light'] .layers-panel {
 }
 
 .spacer {
-  display: none;
   min-width: 1px;
-}
-
-@media (min-width: 640px) {
-  .spacer {
-    display: block;
-    flex: 1 1 0%;
-  }
+  flex: 1 1 0%;
 }
 
 .toolbar-end {
   display: flex;
-  width: 100%;
   flex-shrink: 0;
   align-items: center;
   justify-content: flex-end;
@@ -942,7 +931,6 @@ html[data-theme='light'] .layers-panel {
 
 @media (min-width: 640px) {
   .toolbar-end {
-    width: auto;
     gap: 0.375rem;
   }
 }
@@ -1002,7 +990,7 @@ html[data-theme='light'] .layers-panel {
 
 .chart-card {
   display: flex;
-  min-height: min(58vh, 28rem);
+  min-height: 0px;
   min-width: 0px;
   flex: 1 1 0%;
   flex-direction: column;
@@ -1072,10 +1060,9 @@ canvas {
 
 .sidebar-card {
   display: flex;
-  max-height: min(58vh, 36rem);
   min-height: 0px;
   width: 100%;
-  flex-shrink: 0;
+  flex: 1 1 0%;
   flex-direction: column;
   overflow: hidden;
   background-color: var(--bg-panel);
@@ -1135,7 +1122,7 @@ canvas {
   padding-right: 0.5rem;
   padding-top: 0.5rem;
   padding-bottom: 0.5rem;
-  font-family: "IBM Plex Mono", ui-monospace, monospace;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Trebuchet MS", Roboto, Ubuntu, sans-serif;
   font-size: 0.875rem;
   line-height: 1.25rem;
   color: var(--text);
@@ -1256,7 +1243,7 @@ canvas {
   flex-shrink: 0;
   align-self: center;
   text-align: right;
-  font-family: "IBM Plex Mono", ui-monospace, monospace;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Trebuchet MS", Roboto, Ubuntu, sans-serif;
   font-size: 0.65rem;
   --tw-numeric-spacing: tabular-nums;
   font-variant-numeric: var(--tw-ordinal) var(--tw-slashed-zero) var(--tw-numeric-figure) var(--tw-numeric-spacing) var(--tw-numeric-fraction);
@@ -1279,7 +1266,7 @@ canvas {
   flex-shrink: 0;
   align-self: center;
   text-align: right;
-  font-family: "IBM Plex Mono", ui-monospace, monospace;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Trebuchet MS", Roboto, Ubuntu, sans-serif;
   font-size: 0.65rem;
   font-weight: 600;
   --tw-numeric-spacing: tabular-nums;
@@ -1348,7 +1335,7 @@ html[data-theme='light'] .mirrorly-tip-card {
   justify-content: center;
   overflow: hidden;
   border-radius: 0.75rem;
-  font-family: "IBM Plex Mono", ui-monospace, monospace;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Trebuchet MS", Roboto, Ubuntu, sans-serif;
   font-size: 0.76rem;
   font-weight: 800;
   line-height: 1;
@@ -1404,7 +1391,7 @@ html[data-theme='light'] .mirrorly-tip-card {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-family: "IBM Plex Mono", ui-monospace, monospace;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Trebuchet MS", Roboto, Ubuntu, sans-serif;
   font-size: 0.68rem;
   color: var(--muted);
 }
@@ -1442,7 +1429,7 @@ html[data-theme='light'] .mirrorly-tip-card {
   padding-right: 0.5rem;
   padding-top: 0.125rem;
   padding-bottom: 0.125rem;
-  font-family: "IBM Plex Mono", ui-monospace, monospace;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Trebuchet MS", Roboto, Ubuntu, sans-serif;
   font-size: 0.62rem;
   font-weight: 500;
   color: var(--faint);
@@ -1462,7 +1449,7 @@ html[data-theme='light'] .mirrorly-tip-card {
 }
 
 .mirrorly-tip-stats dt {
-  font-family: "IBM Plex Mono", ui-monospace, monospace;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Trebuchet MS", Roboto, Ubuntu, sans-serif;
   font-size: 0.65rem;
   font-weight: 500;
   color: var(--faint);
@@ -1470,7 +1457,7 @@ html[data-theme='light'] .mirrorly-tip-card {
 
 .mirrorly-tip-stats dd {
   text-align: right;
-  font-family: "IBM Plex Mono", ui-monospace, monospace;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Trebuchet MS", Roboto, Ubuntu, sans-serif;
   font-size: 0.72rem;
   font-weight: 600;
   --tw-numeric-spacing: tabular-nums;
@@ -1510,7 +1497,7 @@ html[data-theme='light'] .mirrorly-tip-card {
 }
 
 .mirrorly-tip-pnl-val {
-  font-family: "IBM Plex Mono", ui-monospace, monospace;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Trebuchet MS", Roboto, Ubuntu, sans-serif;
   font-size: 0.88rem;
   font-weight: 700;
   --tw-numeric-spacing: tabular-nums;
@@ -1552,6 +1539,10 @@ html[data-theme='light'] .mirrorly-tip-card {
 
 .absolute {
   position: absolute;
+}
+
+.relative {
+  position: relative;
 }
 
 .block {
@@ -1608,6 +1599,11 @@ html[data-theme='light'] .mirrorly-tip-card {
   box-shadow: var(--tw-ring-offset-shadow), var(--tw-ring-shadow), var(--tw-shadow, 0 0 #0000);
 }
 
+.blur {
+  --tw-blur: blur(8px);
+  filter: var(--tw-blur) var(--tw-brightness) var(--tw-contrast) var(--tw-grayscale) var(--tw-hue-rotate) var(--tw-invert) var(--tw-saturate) var(--tw-sepia) var(--tw-drop-shadow);
+}
+
 .filter {
   filter: var(--tw-blur) var(--tw-brightness) var(--tw-contrast) var(--tw-grayscale) var(--tw-hue-rotate) var(--tw-invert) var(--tw-saturate) var(--tw-sepia) var(--tw-drop-shadow);
 }
@@ -1616,6 +1612,1272 @@ html[data-theme='light'] .mirrorly-tip-card {
  * heat.rip — CSS variables + theme toggle.
  * Base font 15.6px ≈ prior 13px × 1.2 (20% larger).
  */
+
+/* Layout helpers kept outside @layer so Tailwind never purges them. */
+
+body {
+  height: 100dvh;
+}
+
+button,
+summary,
+label,
+.ti-row {
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+#cv {
+  touch-action: none;
+  -moz-user-select: none;
+       user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+#sbt {
+  touch-action: none;
+}
+
+.pair-caret {
+  font-size: 0.7em;
+  opacity: 0.8;
+}
+
+.hdr-quote {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.5rem;
+  white-space: nowrap;
+  font-family: inherit;
+  font-size: 0.85rem;
+  font-variant-numeric: tabular-nums;
+}
+
+#hdr-price {
+  font-weight: 600;
+}
+
+.toolbar-break {
+  display: none;
+}
+
+.toolbar-more,
+#venues {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+}
+
+.toolbar-more {
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.toolbar-more::-webkit-scrollbar,
+.segmented::-webkit-scrollbar {
+  display: none;
+}
+
+#tl {
+  overscroll-behavior: contain;
+}
+
+.mkt-ts input {
+  min-width: 0;
+}
+
+/* Sidebar is narrow: give search its own line. */
+
+@media (min-width: 768px) {
+  .mkt-ts input {
+    flex: 1 0 100%;
+  }
+
+  .mkt-ts .segmented,
+  .mkt-ts .seg-btn {
+    flex: 1;
+  }
+}
+
+.ti-empty {
+  padding: 1.5rem 1rem;
+  text-align: center;
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+
+:where(button, summary, input, canvas, .ti-row):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+#mtabs {
+  display: none;
+}
+
+#pair-btn {
+  min-width: 0;
+}
+
+#pl {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Which Hyperliquid dex a stock trades on. */
+
+.ti-sym small {
+  margin-left: 0.35rem;
+  color: var(--faint);
+  font-size: 0.68em;
+  font-weight: 500;
+}
+
+.ti-fav {
+  align-self: stretch;
+  flex: none;
+  width: 1.5rem;
+  margin: -0.375rem 0;
+  border: 0;
+  background: transparent;
+  color: var(--border-light);
+  font-size: 0.95rem;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.ti-fav:hover,
+.ti-fav[aria-pressed='true'] {
+  color: var(--accent);
+}
+
+/* In an open watchlist the star becomes a remove button at the end of the row. */
+
+.in-list .ti-fav {
+  order: 9;
+  font-size: 0;
+  color: var(--faint);
+}
+
+.in-list .ti-fav::after {
+  content: '×';
+  font-size: 1.2rem;
+}
+
+.in-list .ti-fav:hover {
+  color: var(--red);
+}
+
+#toast button {
+  display: none;
+  min-height: 36px;
+  margin: -0.3rem -0.5rem -0.3rem 0.5rem;
+  padding: 0 0.6rem;
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+#toast.show button {
+  display: inline-block;
+  pointer-events: auto;
+}
+
+#sort-exg [data-dir='down']::after {
+  content: ' ↓';
+}
+
+#sort-exg [data-dir='up']::after {
+  content: ' ↑';
+}
+
+.list-btn.list-btn-text {
+  width: auto;
+  padding: 0 0.6rem;
+  font-size: 0.8rem;
+  white-space: nowrap;
+}
+
+#keep-order {
+  flex: none;
+  padding: 0.35rem;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  background: transparent;
+  color: var(--accent);
+  font-size: 0.78rem;
+  cursor: pointer;
+}
+
+#keep-order[hidden] {
+  display: none;
+}
+
+.can-drag [data-sym] {
+  -moz-user-select: none;
+       user-select: none;
+  -webkit-user-select: none;
+}
+
+.ti-sec {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.3rem 0.6rem;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--muted);
+  font-size: 0.7rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.ti-sec-name {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ti-sec .ti-fav {
+  margin-top: -0.3rem;
+  margin-bottom: -0.3rem;
+}
+
+#add-dlg {
+  display: none;
+  height: min(34rem, 80dvh);
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+#add-dlg[open] {
+  display: flex;
+}
+
+#add-q {
+  flex: none;
+}
+
+#add-res {
+  min-height: 0;
+  flex: 1;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+
+.add-row {
+  display: flex;
+  width: 100%;
+  min-height: 40px;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0 0.6rem;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  background: transparent;
+  color: var(--text);
+  font-family: inherit;
+  font-size: 0.8rem;
+  text-align: right;
+  cursor: pointer;
+}
+
+.add-row:hover {
+  background: var(--bg-hover);
+}
+
+.add-row span:first-child {
+  flex: 1;
+  font-family: inherit;
+  font-weight: 600;
+  text-align: left;
+}
+
+.add-row small {
+  margin-left: 0.35rem;
+  color: var(--faint);
+  font-weight: 500;
+}
+
+.add-row span:nth-child(2) {
+  color: var(--muted);
+}
+
+.add-row span:last-child {
+  width: 1.2rem;
+  color: var(--faint);
+  font-size: 1.1rem;
+  text-align: center;
+}
+
+.add-row span:last-child::after {
+  content: '+';
+}
+
+.add-row[aria-pressed='true'] span:last-child {
+  color: var(--accent);
+}
+
+.add-row[aria-pressed='true'] span:last-child::after {
+  content: '✓';
+}
+
+#alert-btn {
+  position: relative;
+}
+
+#alert-count {
+  position: absolute;
+  top: 1px;
+  right: 1px;
+  min-width: 1rem;
+  padding: 0 0.2rem;
+  border-radius: 999px;
+  background: #f0b90b;
+  color: #0b0e11;
+  font-family: inherit;
+  font-weight: 700;
+  font-size: 0.62rem;
+  line-height: 1rem;
+  text-align: center;
+}
+
+#alert-count[hidden] {
+  display: none;
+}
+
+.dlg {
+  width: min(23rem, calc(100vw - 24px));
+  max-height: 80dvh;
+  margin: auto;
+  padding: 1rem;
+  overflow-y: auto;
+  border: 1px solid var(--border-light);
+  border-radius: 6px;
+  background: var(--bg-panel);
+  color: var(--text);
+}
+
+.dlg::backdrop {
+  background: rgba(0, 0, 0, 0.5);
+}
+
+.dlg-head,
+.dlg-row,
+#alerts-list li {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.dlg-head {
+  justify-content: space-between;
+  margin-bottom: 0.6rem;
+}
+
+.dlg-head h2 {
+  font-size: 1.05rem;
+  font-weight: 600;
+}
+
+.dlg-x {
+  width: 44px;
+  height: 44px;
+  margin: -0.6rem;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 1.4rem;
+  cursor: pointer;
+}
+
+.dlg label {
+  display: block;
+  margin-bottom: 0.3rem;
+  color: var(--muted);
+  font-size: 0.82rem;
+}
+
+.dlg input,
+.dlg textarea {
+  min-width: 0;
+  min-height: 44px;
+  flex: 1;
+  padding: 0 0.7rem;
+  border: 1px solid var(--border-light);
+  border-radius: 3px;
+  background: var(--bg);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 16px;
+}
+
+.dlg-add {
+  min-height: 44px;
+  padding: 0 1rem;
+  border: 0;
+  border-radius: 3px;
+  background: #f0b90b;
+  color: #0b0e11;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.dlg-err {
+  min-height: 1.3rem;
+  margin: 0.25rem 0;
+  color: var(--red);
+  font-size: 0.8rem;
+}
+
+#alerts-list li {
+  min-height: 44px;
+  border-top: 1px solid var(--border);
+  font-family: inherit;
+  font-size: 0.85rem;
+}
+
+#alerts-list li span {
+  flex: 1;
+}
+
+#alerts-list .dlg-x {
+  margin: 0;
+}
+
+.dlg textarea {
+  display: block;
+  width: 100%;
+  padding: 0.6rem 0.7rem;
+  resize: vertical;
+}
+
+#list-name {
+  width: 100%;
+  margin-bottom: 0.7rem;
+}
+
+.dlg-add:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.dlg-alt {
+  min-height: 44px;
+  padding: 0 0.8rem;
+  border: 1px solid var(--border-light);
+  border-radius: 3px;
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.dlg-del {
+  margin-left: auto;
+  color: var(--red);
+}
+
+.dlg-alt[hidden],
+.list-btn[hidden],
+#sort-mine[hidden] {
+  display: none;
+}
+
+.list-bar {
+  display: flex;
+  width: 100%;
+  gap: 0.4rem;
+}
+
+#list-pick {
+  min-width: 0;
+  min-height: 36px;
+  flex: 1;
+  padding: 0 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  background: var(--bg);
+  color: var(--text);
+  font-weight: 600;
+  text-overflow: ellipsis;
+}
+
+.list-btn {
+  width: 36px;
+  min-height: 36px;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  background: var(--bg);
+  color: var(--muted);
+  font-size: 1.05rem;
+  cursor: pointer;
+}
+
+.list-btn:hover {
+  color: var(--accent);
+}
+
+.ti-grip {
+  display: none;
+  flex: none;
+  align-self: stretch;
+  align-items: center;
+  color: var(--faint);
+  cursor: grab;
+  touch-action: none;
+  -moz-user-select: none;
+       user-select: none;
+  -webkit-user-select: none;
+}
+
+.can-drag .ti-grip {
+  display: flex;
+}
+
+.ti-row.dragging {
+  background: var(--bg-hover);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+.dlg-note {
+  margin-top: 0.6rem;
+  color: var(--muted);
+  font-size: 0.76rem;
+}
+
+.layers-panel #venues {
+  flex-wrap: wrap;
+  margin-top: 0.4rem;
+  padding-top: 0.6rem;
+  border-top: 1px solid var(--border);
+}
+
+.layers-panel #exg {
+  width: 100%;
+}
+
+.layers-panel #exg .seg-btn {
+  flex: 1;
+  padding-inline: 0.4rem;
+}
+
+#toast {
+  position: fixed;
+  width: -moz-max-content;
+  width: max-content;
+  max-width: calc(100vw - 24px);
+  left: 50%;
+  bottom: calc(4.5rem + env(safe-area-inset-bottom));
+  z-index: 300;
+  transform: translate(-50%, 8px);
+  padding: 0.5rem 0.9rem;
+  border: 1px solid var(--border-light);
+  border-radius: 3px;
+  background: var(--bg-panel);
+  color: var(--text);
+  font-size: 0.85rem;
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    opacity 0.15s,
+    transform 0.15s;
+}
+
+#stale {
+  position: absolute;
+  top: 8px;
+  left: 50%;
+  z-index: 4;
+  transform: translateX(-50%);
+  padding: 0.3rem 0.7rem;
+  border: 1px solid var(--red);
+  border-radius: 3px;
+  background: var(--bg-panel);
+  color: var(--text);
+  font-size: 0.78rem;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+#stale[hidden] {
+  display: none;
+}
+
+#toast.show {
+  opacity: 1;
+  transform: translate(-50%, 0);
+}
+
+/* Drawing tools: a rail beside the chart, and a style pill over it while a tool or drawing is active. */
+
+.chart-card {
+  flex-direction: row;
+}
+
+#cw {
+  min-width: 0;
+}
+
+#dtools {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  width: 42px;
+  padding: 4px 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+  border-right: 1px solid var(--border);
+  background: var(--bg-panel);
+}
+
+#dtools::-webkit-scrollbar {
+  display: none;
+}
+
+.dt-btn {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.dt-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.dt-btn.on {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.dt-sep {
+  flex: none;
+  width: 22px;
+  height: 1px;
+  margin: 3px 0;
+  background: var(--border-light);
+}
+
+#dsel {
+  position: absolute;
+  top: 8px;
+  left: 50%;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  max-width: calc(100% - 16px);
+  padding: 3px 5px;
+  transform: translateX(-50%);
+  border: 1px solid var(--border-light);
+  border-radius: 8px;
+  background: var(--bg-panel);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+  --ds-ink: var(--text);
+}
+
+#dsel[hidden],
+#dsel [hidden] {
+  display: none;
+}
+
+.ds-dot,
+.ds-btn {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.ds-dot::before {
+  content: '';
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--dc);
+}
+
+.ds-dot.on::before {
+  box-shadow:
+    0 0 0 2px var(--bg-panel),
+    0 0 0 4px var(--dc);
+}
+
+.ds-btn:hover,
+.ds-dot:hover {
+  background: var(--bg-hover);
+}
+
+.ds-btn:hover {
+  color: var(--text);
+}
+
+.ds-w i {
+  width: 16px;
+  height: var(--dw, 2px);
+  border-radius: 2px;
+  background: currentColor;
+}
+
+.ds-del {
+  color: var(--red);
+}
+
+/* ---------- TradingView-style chrome: flat, compact, neutral selection ---------- */
+
+body {
+  font-variant-numeric: tabular-nums;
+}
+
+.segmented {
+  gap: 1px;
+  border: 0;
+  background: transparent;
+}
+
+.seg-btn {
+  border: 0;
+  border-radius: 4px;
+  font-weight: 500;
+}
+
+.seg-btn.on,
+.seg-btn.active {
+  background: var(--bg-hover);
+  box-shadow: none;
+  color: var(--text);
+  font-weight: 600;
+}
+
+.pair {
+  border: 0;
+  border-radius: 6px;
+  background: var(--bg-hover);
+  color: var(--text);
+  font-weight: 600;
+  letter-spacing: 0;
+}
+
+.toolbar-ico-btn {
+  border-color: transparent;
+  background: transparent;
+}
+
+.toolbar-ico-btn:hover {
+  border-color: transparent;
+}
+
+.ftx-brand {
+  border-right-color: var(--border-light);
+}
+
+.ti-row.active {
+  background: var(--bg-hover);
+  box-shadow: inset 0 0 0 1px var(--border-light);
+}
+
+.ti-row .ti-price {
+  color: var(--text);
+}
+
+#sbt {
+  background: var(--border-light);
+  box-shadow: none;
+}
+
+html:not([data-theme='light']) .dlg-add {
+  background: #2962ff;
+  color: #fff;
+}
+
+html:not([data-theme='light']) .mirrorly-tip-card,
+html:not([data-theme='light']) .layers-panel,
+html:not([data-theme='light']) .dlg,
+html:not([data-theme='light']) #dsel {
+  background: #1e222d;
+  border-color: #363a45;
+}
+
+html:not([data-theme='light']) .dlg input,
+html:not([data-theme='light']) .dlg textarea {
+  background: #131722;
+}
+
+html:not([data-theme='light']) .layer-opt:hover,
+html:not([data-theme='light']) #dsel .ds-btn:hover,
+html:not([data-theme='light']) #dsel .ds-dot:hover {
+  background: #2a2e39;
+}
+
+/* Desktop: a slim one-line toolbar and tight watchlist rows. Phones keep finger-sized targets. */
+
+@media (min-width: 768px) and (min-height: 501px) {
+  .ftx-toolbar {
+    min-height: 40px;
+    gap: 0.35rem;
+    padding: 3px 8px;
+  }
+
+  .ftx-brand {
+    gap: 0.5rem;
+    margin-right: 0.15rem;
+    padding-right: 0.6rem;
+  }
+
+  .brand-logo {
+    height: 1.5rem;
+  }
+
+  .pair {
+    margin-left: 0;
+    padding: 5px 10px;
+    font-size: 0.85rem;
+  }
+
+  .hdr-quote {
+    font-size: 0.82rem;
+  }
+
+  .ftx-toolbar .seg-btn {
+    padding: 5px 8px;
+    font-size: 0.85rem;
+    line-height: 1.25;
+  }
+
+  .toolbar-ico-btn {
+    width: 32px;
+    height: 32px;
+  }
+
+  .toolbar-ico-btn svg {
+    width: 18px;
+    height: 18px;
+  }
+
+  .ti-row {
+    align-items: center;
+    padding: 4px 8px;
+    border-bottom-color: transparent;
+  }
+
+  .ti-row .ti-sym,
+  .ti-row .ti-price,
+  .ti-row .ti-ch {
+    font-size: 0.82rem;
+    font-weight: 500;
+    line-height: 1.3;
+  }
+
+  .mkt-ts {
+    border-bottom-color: var(--border);
+    background: var(--bg-panel);
+  }
+
+  .mkt-ts .seg-btn {
+    padding: 4px 8px;
+    font-size: 0.82rem;
+  }
+
+  /* The chart and the list are split by a thicker rule, as TradingView's panels are. */
+
+  #main {
+    gap: 4px;
+    background: var(--border);
+  }
+}
+
+@media (max-width: 1279px) {
+  .toolbar-more .field-label {
+    display: none;
+  }
+}
+
+@media (max-width: 1099px) and (min-width: 768px) {
+  #hdr-chg {
+    display: none;
+  }
+}
+
+/* Phones: one view at a time (chart or markets), switched from the bottom tabs. */
+
+@media (max-width: 767px) {
+  body {
+    position: fixed;
+    inset: 0 0 auto 0;
+  }
+
+  #header {
+    position: relative;
+    z-index: 30;
+    padding-top: env(safe-area-inset-top);
+    background: var(--bg-panel);
+  }
+
+  .ftx-toolbar {
+    flex-wrap: wrap;
+    gap: 0.4rem;
+    padding: 0.4rem max(0.6rem, env(safe-area-inset-right)) 0.4rem max(0.6rem, env(safe-area-inset-left));
+  }
+
+  .ftx-brand {
+    order: 1;
+    min-width: 0;
+    flex: 1 1 0;
+    margin: 0;
+    gap: 0.4rem;
+  }
+
+  .spacer {
+    display: none;
+  }
+
+  .brand-logo {
+    height: 1.7rem;
+  }
+
+  .pair {
+    margin: 0;
+    min-height: 38px;
+    font-size: 0.9rem;
+  }
+
+  .hdr-quote {
+    flex-direction: column;
+    gap: 0;
+    font-size: 0.76rem;
+    line-height: 1.25;
+  }
+
+  .toolbar-end {
+    order: 2;
+    gap: 0;
+  }
+
+  .toolbar-ico-btn {
+    width: 38px;
+    height: 38px;
+    border-color: transparent;
+    background: transparent;
+  }
+
+  .toolbar-break {
+    display: block;
+    order: 3;
+    width: 100%;
+    height: 0;
+  }
+
+  #tf-exg {
+    order: 4;
+  }
+
+  .layers-dd {
+    order: 5;
+  }
+
+  .toolbar-more {
+    order: 6;
+    flex: 1 1 0;
+    gap: 0.4rem;
+  }
+
+  .ftx-toolbar .seg-btn {
+    min-height: 38px;
+    padding: 0 0.55rem;
+    font-size: 0.82rem;
+  }
+
+  .ftx-toolbar .layers-sum {
+    display: flex;
+    align-items: center;
+    border: 1px solid var(--border);
+    border-radius: 3px;
+  }
+
+  .layers-dd[open]::before {
+    content: '';
+    position: fixed;
+    inset: 0;
+    z-index: 90;
+    background: rgba(0, 0, 0, 0.5);
+  }
+
+  .layers-panel {
+    position: fixed;
+    inset: auto 0 0 0;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    width: auto;
+    max-width: none;
+    max-height: 75dvh;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 0.75rem 0.75rem calc(0.75rem + env(safe-area-inset-bottom));
+    border-width: 1px 0 0;
+    border-radius: 10px 10px 0 0;
+  }
+
+  .layer-opt {
+    min-height: 44px;
+    font-size: 0.82rem;
+  }
+
+  .layers-panel #venues {
+    grid-column: 1 / -1;
+  }
+
+  .layers-panel #exg .seg-btn {
+    min-height: 44px;
+  }
+
+  body[data-view='chart'] .sidebar-card,
+  body[data-view='markets'] .chart-card {
+    display: none;
+  }
+
+  #sbw {
+    display: none;
+  }
+
+  .mkt-ts input {
+    min-height: 44px;
+    font-size: 16px;
+    /* below 16px iOS zooms the page on focus */
+  }
+
+  .mkt-ts .seg-btn {
+    min-height: 42px;
+  }
+
+  .ti-row {
+    min-height: 46px;
+    align-items: center;
+    padding: 0 0.8rem;
+  }
+
+  .ti-row .ti-sym {
+    font-size: 0.95rem;
+  }
+
+  #list-pick,
+  .list-btn {
+    min-height: 44px;
+    font-size: 16px;
+  }
+
+  .list-btn {
+    width: 44px;
+  }
+
+  .ti-grip {
+    width: 34px;
+    justify-content: center;
+    margin-left: -0.5rem;
+  }
+
+  .ti-fav {
+    width: 44px;
+    margin: 0 -0.5rem 0 -0.8rem;
+    font-size: 1.15rem;
+  }
+
+  .in-list .ti-fav {
+    margin: 0 -0.8rem 0 -0.5rem;
+    font-size: 0;
+  }
+
+  .in-list .ti-fav::after {
+    font-size: 1.5rem;
+  }
+
+  .ti-row .ti-price,
+  .ti-row .ti-ch {
+    width: auto;
+    min-width: 5.2rem;
+    font-size: 0.85rem;
+  }
+
+  #mtabs {
+    display: flex;
+    flex-shrink: 0;
+    border-top: 1px solid var(--border);
+    background: var(--bg-panel);
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+
+  #mtabs button {
+    display: flex;
+    min-height: 48px;
+    flex: 1;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    border: 0;
+    background: transparent;
+    color: var(--muted);
+    font-size: 0.85rem;
+    font-weight: 600;
+  }
+
+  #mtabs button.on {
+    color: var(--accent);
+    box-shadow: inset 0 2px 0 var(--accent);
+  }
+
+  /* Marker details dock to the bottom instead of following the finger. */
+
+  .mirrorly-tip {
+    inset: auto 12px calc(60px + env(safe-area-inset-bottom)) 12px !important;
+    width: auto !important;
+    min-width: 0;
+    max-width: none;
+  }
+
+  .mirrorly-tip-news-body {
+    max-height: 40dvh;
+  }
+}
+
+/* Upright phones: the tools sit under the chart, in thumb reach, and scroll sideways. */
+
+@media (max-width: 767px) and (min-height: 501px) {
+  .chart-card {
+    flex-direction: column;
+  }
+
+  #dtools {
+    order: 2;
+    flex-direction: row;
+    gap: 2px;
+    width: auto;
+    padding: 3px max(4px, env(safe-area-inset-right)) 3px max(4px, env(safe-area-inset-left));
+    overflow: auto hidden;
+    border-top: 1px solid var(--border);
+    border-right: 0;
+  }
+
+  .dt-btn {
+    width: 44px;
+    height: 40px;
+  }
+
+  .dt-sep {
+    width: 1px;
+    height: 22px;
+    margin: 0 3px;
+  }
+}
+
+@media (max-width: 767px), (max-height: 500px) {
+  /* Small screens: over the time axis, so it never covers the candles being drawn on. */
+
+  #dsel {
+    top: auto;
+    bottom: 6px;
+  }
+
+  .ds-dot,
+  .ds-btn {
+    width: 36px;
+    height: 40px;
+  }
+
+  .ds-dot::before {
+    width: 18px;
+    height: 18px;
+  }
+}
+
+/* Phone headers keep download; copying images is unreliable there. */
+
+@media (max-width: 479px) {
+  #chart-copy {
+    display: none;
+  }
+}
+
+@media (max-width: 359px) {
+  .brand-link {
+    display: none;
+  }
+
+  .ftx-toolbar .seg-btn {
+    padding: 0 0.42rem;
+  }
+}
+
+/* Short screens (phone in landscape): keep everything on one toolbar row. */
+
+@media (max-height: 500px) {
+  .ftx-toolbar {
+    flex-wrap: nowrap;
+    min-height: 0;
+    padding-top: 0.2rem;
+    padding-bottom: 0.2rem;
+  }
+
+  .toolbar-break {
+    display: none;
+  }
+
+  .ftx-brand {
+    flex: 0 0 auto;
+  }
+
+  .toolbar-end {
+    order: 9;
+  }
+
+  .toolbar-ico-btn {
+    width: 36px;
+    height: 36px;
+  }
+
+  .layers-panel {
+    max-height: calc(100dvh - 60px);
+    overflow-y: auto;
+  }
+
+  #mtabs button {
+    min-height: 38px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #toast {
+    transition: none;
+  }
+}
 
 @media (min-width: 640px) {
   .sm\:h-5 {

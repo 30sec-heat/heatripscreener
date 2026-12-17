@@ -3,6 +3,8 @@ export type SlimTicker = {
   lastPrice: string;
   priceChangePercent: string;
   quoteVolume: string;
+  /** Binance stock, commodity or index perp. */
+  tradfi?: boolean;
 };
 
 const UA = { 'User-Agent': 'heat.rip-markets/1 (+https://heat.rip)' };
@@ -40,13 +42,15 @@ export async function fetchPerpUsdtTickerRows(): Promise<SlimTicker[] | null> {
     const info = await infoR.json();
     if (!info?.symbols?.length) return null;
     const syms: string[] = [];
+    const tradfi = new Set<string>();
     for (const s of info.symbols) {
       if (
-        s.contractType === 'PERPETUAL' &&
+        (s.contractType === 'PERPETUAL' || s.contractType === 'TRADIFI_PERPETUAL') &&
         String(s.symbol).endsWith('USDT') &&
         s.status === 'TRADING'
       ) {
         syms.push(s.symbol);
+        if (s.contractType === 'TRADIFI_PERPETUAL') tradfi.add(s.symbol);
       }
     }
     if (syms.length === 0) return null;
@@ -57,7 +61,8 @@ export async function fetchPerpUsdtTickerRows(): Promise<SlimTicker[] | null> {
     const map = new Map<string, any>(tick.map((t: any) => [t.symbol, t]));
     const rows: SlimTicker[] = syms.map((symbol) => {
       const t = map.get(symbol);
-      return t ? slimTickerRow(t) : slimTickerRow({ symbol });
+      const row = slimTickerRow(t ?? { symbol });
+      return tradfi.has(symbol) ? { ...row, tradfi: true } : row;
     });
     rows.sort((a, b) => parseFloat(b.quoteVolume) - parseFloat(a.quoteVolume));
     return rows;

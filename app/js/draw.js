@@ -150,7 +150,7 @@ export function drawOiCandlesPanel(
 
   if (showEndLabel) {
     ctx.fillStyle = colors?.bull ?? chartTheme.oiLine;
-    ctx.font = "600 8px 'IBM Plex Mono',monospace";
+    ctx.font = "600 10px -apple-system,BlinkMacSystemFont,'Segoe UI','Trebuchet MS',Roboto,Ubuntu,sans-serif";
     ctx.textAlign = 'left';
     const lastAbs = oiBars[n - 1].oiC;
     const lastPlot = useGlobal ? lastAbs : lastAbs - base;
@@ -165,7 +165,7 @@ export function drawOiCandlesPanel(
   }
   if (edgeLabels) {
     ctx.fillStyle = chartTheme.gridText;
-    ctx.font = "7px 'IBM Plex Mono',monospace";
+    ctx.font = "9px -apple-system,BlinkMacSystemFont,'Segoe UI','Trebuchet MS',Roboto,Ubuntu,sans-serif";
     ctx.textAlign = 'left';
     const topLab = useGlobal ? hi : hi + base;
     const botLab = useGlobal ? lo : lo + base;
@@ -195,7 +195,7 @@ export function linePanelScale(vals, dT, pH) {
 }
 
 /** Spread right-end labels vertically so short tickers (Bin, Byb, …) do not overlap. */
-export function staggerEndLabelYs(rawYs, dT, pH, gap = 9) {
+export function staggerEndLabelYs(rawYs, dT, pH, gap = 11) {
   const top = dT + 8;
   const bot = dT + pH - 2;
   const n = rawYs.length;
@@ -275,13 +275,14 @@ export function drawLine(ctx, vals, dT, pH, pL, xRight, toX, color, fill, alpha,
   ly = Math.max(dT + 8, Math.min(dT + pH - 2, ly + 3));
   if (typeof fixedLabelY === 'number' && !Number.isNaN(fixedLabelY)) ly = fixedLabelY;
   ctx.fillStyle = color;
-  ctx.font = "600 8px 'IBM Plex Mono',monospace";
+  ctx.font = "600 10px -apple-system,BlinkMacSystemFont,'Segoe UI','Trebuchet MS',Roboto,Ubuntu,sans-serif";
   ctx.textAlign = 'left';
   ctx.fillText(label || (last >= 0 ? '+' : '') + fN(last), toX(vals.length - 1) + 3, ly);
   if (!label) {
     ctx.fillStyle = chartTheme.gridText;
-    ctx.font = "7px 'IBM Plex Mono',monospace";
-    ctx.fillText(fN(hi), xRight + 2, dT + 5);
-    ctx.fillText(fN(lo), xRight + 2, dT + pH);
+    ctx.font = "9px -apple-system,BlinkMacSystemFont,'Segoe UI','Trebuchet MS',Roboto,Ubuntu,sans-serif";
+    // Skip a scale label that the current-value label would sit on top of.
+    if (Math.abs(ly - (dT + 6)) > 10) ctx.fillText(fN(hi), xRight + 2, dT + 6);
+    if (Math.abs(ly - (dT + pH)) > 10) ctx.fillText(fN(lo), xRight + 2, dT + pH);
   }
 }

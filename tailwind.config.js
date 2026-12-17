@@ -23,8 +23,9 @@ export default {
         'sb-fade': 'var(--sb-fade)',
       },
       fontFamily: {
-        sans: ['"DM Sans"', 'system-ui', '-apple-system', 'sans-serif'],
-        mono: ['"IBM Plex Mono"', 'ui-monospace', 'monospace'],
+        // One system stack for text and numbers, as on TradingView; digits are tabular (see body).
+        sans: ['-apple-system', 'BlinkMacSystemFont', '"Segoe UI"', '"Trebuchet MS"', 'Roboto', 'Ubuntu', 'sans-serif'],
+        mono: ['-apple-system', 'BlinkMacSystemFont', '"Segoe UI"', '"Trebuchet MS"', 'Roboto', 'Ubuntu', 'sans-serif'],
       },
       boxShadow: {
         header: '0 1px 0 var(--border)',

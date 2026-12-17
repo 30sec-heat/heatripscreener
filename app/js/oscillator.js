@@ -47,17 +47,23 @@ export function rollingOscQuantile(osc, window = 1000, q = 0.95) {
   const n = osc.length;
   const out = new Array(n).fill(NaN);
   const MIN_SAMPLES = 30;
-  for (let i = 0; i < n; i++) {
-    const i0 = Math.max(0, i - window + 1);
-    const slice = [];
-    for (let j = i0; j <= i; j++) {
-      const v = osc[j];
-      if (typeof v === 'number' && !Number.isNaN(v)) slice.push(v);
+  const ok = (v) => typeof v === 'number' && !Number.isNaN(v);
+  const win = []; // sorted values currently in the window
+  const lowerBound = (x) => {
+    let lo = 0;
+    let hi = win.length;
+    while (lo < hi) {
+      const m = (lo + hi) >> 1;
+      if (win[m] < x) lo = m + 1;
+      else hi = m;
     }
-    if (slice.length < MIN_SAMPLES) continue;
-    slice.sort((a, b) => a - b);
-    const idx = Math.min(slice.length - 1, Math.max(0, Math.floor(q * (slice.length - 1))));
-    out[i] = slice[idx];
+    return lo;
+  };
+  for (let i = 0; i < n; i++) {
+    if (i >= window && ok(osc[i - window])) win.splice(lowerBound(osc[i - window]), 1);
+    if (ok(osc[i])) win.splice(lowerBound(osc[i]), 0, osc[i]);
+    if (win.length < MIN_SAMPLES) continue;
+    out[i] = win[Math.min(win.length - 1, Math.max(0, Math.floor(q * (win.length - 1))))];
   }
   return out;
 }

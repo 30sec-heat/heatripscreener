@@ -168,10 +168,41 @@ export function drawMirrorlyExchangeDisc(ctx, cx, cy, exchangeRef, sideTint, isE
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillStyle = brand.fg;
-    ctx.font = `800 ${Math.max(6, Math.round(R * 0.55))}px 'DM Sans', 'IBM Plex Mono', sans-serif`;
+    ctx.font = `800 ${Math.max(6, Math.round(R * 0.55))}px -apple-system,BlinkMacSystemFont,'Segoe UI','Trebuchet MS',Roboto,Ubuntu,sans-serif`;
     ctx.fillText(brand.label, cx, cy + 0.5);
   }
   ctx.strokeStyle = ringCol;
+  ctx.lineWidth = isExit ? 1.35 : 1.6;
+  ctx.beginPath();
+  ctx.arc(cx, cy, R, 0, Math.PI * 2);
+  if (isExit) {
+    ctx.setLineDash([3, 2]);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  } else ctx.stroke();
+}
+
+/** Hyperdash PnL cohorts: gold for wallets that made $100K+, violet for wallets that lost $100K+. */
+const COHORT_LOOK = {
+  very_profitable: { bg: '#2a2208', fg: '#f0b90b', glyph: '+$', label: 'Very profitable' },
+  very_unprofitable: { bg: '#221a2e', fg: '#c4a7ff', glyph: '−$', label: 'Very unprofitable' },
+};
+const cohortLook = (cohort) => COHORT_LOOK[cohort] ?? COHORT_LOOK.very_profitable;
+
+/** Same disc as an exchange marker, with the cohort's glyph in place of a logo. Ring = long / short. */
+export function drawCohortDisc(ctx, cx, cy, cohort, sideTint, isExit, R) {
+  const look = cohortLook(cohort);
+  ctx.beginPath();
+  ctx.arc(cx, cy, R, 0, Math.PI * 2);
+  ctx.fillStyle = look.bg;
+  ctx.fill();
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = look.fg;
+  ctx.font = `800 ${Math.max(7, Math.round(R * 0.82))}px -apple-system,BlinkMacSystemFont,'Segoe UI','Trebuchet MS',Roboto,Ubuntu,sans-serif`;
+  ctx.fillText(look.glyph, cx, cy + 0.5);
+  ctx.textBaseline = 'alphabetic';
+  ctx.strokeStyle = isExit ? chartTheme.mirrorlyExit : sideTint;
   ctx.lineWidth = isExit ? 1.35 : 1.6;
   ctx.beginPath();
   ctx.arc(cx, cy, R, 0, Math.PI * 2);
@@ -228,7 +259,10 @@ export function showMirrorlyTip(row, kind, clientX, clientY) {
   tip.hidden = false;
   tip.replaceChildren();
   const notional = row.notionalUsd ?? row.positionSize;
-  const brand = mirrorlyExchangeBrand(row.exchangeRef);
+  const cohort = row.source === 'hyperdash' ? cohortLook(row.cohort) : null;
+  const brand = cohort
+    ? { bg: cohort.bg, fg: cohort.fg, ring: cohort.fg }
+    : mirrorlyExchangeBrand(row.exchangeRef);
 
   const card = document.createElement('div');
   card.className = 'mirrorly-tip-card';
@@ -240,8 +274,9 @@ export function showMirrorlyTip(row, kind, clientX, clientY) {
   icon.style.background = brand.bg;
   icon.style.color = brand.fg;
   icon.style.setProperty('--mirrorly-ring', brand.ring);
-  const logoTip = mirrorlyLogoUrlForSlug(mirrorlyExchangeSlug(row.exchangeRef));
-  if (logoTip) {
+  const logoTip = cohort ? null : mirrorlyLogoUrlForSlug(mirrorlyExchangeSlug(row.exchangeRef));
+  if (cohort) icon.textContent = cohort.glyph;
+  else if (logoTip) {
     const im = document.createElement('img');
     im.className = 'mirrorly-tip-exicon-img';
     im.src = logoTip;
@@ -268,6 +303,11 @@ export function showMirrorlyTip(row, kind, clientX, clientY) {
   const mark = document.createElement('div');
   mark.className = 'mirrorly-tip-mark';
   mark.textContent = kind === 'exit' ? 'Exit marker' : 'Entry marker';
+  if (cohort) {
+    mark.textContent = `Hyperdash · ${row.cohortLabel || cohort.label} · ${kind === 'exit' ? 'exit' : 'entry'}`;
+    // Seen on a poll but not matched to a fill yet: the time is good to a few minutes.
+    if (kind !== 'exit' && row.openedExact === false) mark.textContent += ' (time approx.)';
+  }
 
   const stats = document.createElement('dl');
   stats.className = 'mirrorly-tip-stats';
@@ -300,6 +340,8 @@ export function showMirrorlyTip(row, kind, clientX, clientY) {
   }
 
   addStat('Notional (USD)', mirrorlyFmtUsd(notional));
+  if (cohort && row.traderPnl != null && Number.isFinite(Number(row.traderPnl)))
+    addStat('Trader all-time PnL', fSignedN(Number(row.traderPnl)));
 
   const open = !row.closed;
   const pnlN = open ? row.unrealizedPnl : row.realizedPnl;
@@ -321,7 +363,7 @@ export function showMirrorlyTip(row, kind, clientX, clientY) {
   a.href = row.profileUrl || 'https://portal.mirrorly.xyz/';
   a.target = '_blank';
   a.rel = 'noopener noreferrer';
-  a.textContent = 'Mirrorly profile';
+  a.textContent = cohort ? 'Hyperdash profile' : 'Mirrorly profile';
 
   card.append(head, mark, stats, pnlRow, a);
   tip.appendChild(card);

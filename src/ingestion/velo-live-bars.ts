@@ -1,4 +1,6 @@
 import { fetchVeloRaw } from '../shared/velo.js';
+import { recentHlRows, watchHlCandles } from '../shared/hyperliquid.js';
+import { getMarket } from '../shared/markets.js';
 import type { Bar } from '../shared/types.js';
 import { getActiveChartSymbols } from '../shared/active-subscriptions.js';
 import { barEvents } from './bar-aggregator.js';
@@ -57,7 +59,8 @@ function rowToBar(symbol: string, row: number[]): Bar {
 
 async function pollSymbol(symbol: string) {
   const now = Date.now();
-  const raw = await fetchVeloRaw(symbol, PRICE_RES, now - LOOKBACK_MS, now);
+  const hl = getMarket(symbol)?.hl;
+  const raw = hl ? recentHlRows(hl) : await fetchVeloRaw(symbol, PRICE_RES, now - LOOKBACK_MS, now);
   if (!raw.length) return;
 
   const sorted = [...raw].sort((a, b) => a[0] - b[0]);
@@ -109,6 +112,7 @@ export function startVeloLivePoller() {
     const delay = active.size ? VELO_LIVE_POLL_MS : IDLE_MS;
     try {
       pruneInactiveState(active);
+      watchHlCandles(new Set([...active].map((s) => getMarket(s)?.hl).filter((c): c is string => !!c)));
       if (active.size) {
         for (const s of active) {
           try {
