@@ -29,6 +29,8 @@ import {
   getHyperdashLiqs,
   getHyperdashNetByAsset,
   hyperdashProfileUrl,
+  getHyperdashUntimed,
+  type HyperdashPosition,
   hyperdashStatus,
   HYPERDASH_COHORTS,
 } from './hyperdash.js';
@@ -320,7 +322,7 @@ async function handleRequest(req: http.IncomingMessage, res: http.ServerResponse
   // Same row shape as /api/mirrorly, so the chart draws both kinds of marker the same way.
   if (url.pathname === '/api/hyperdash') {
     const symbol = url.searchParams.get('symbol') ?? 'BTCUSDT';
-    const positions = getHyperdashForChartSymbol(symbol).map((p) => ({
+    const toRow = (p: HyperdashPosition) => ({
       source: 'hyperdash',
       positionId: p.id,
       symbol: p.coin,
@@ -330,8 +332,9 @@ async function handleRequest(req: http.IncomingMessage, res: http.ServerResponse
       exitPrice: p.exitPrice,
       notionalUsd: p.notional,
       name: p.name || `${p.wallet.slice(0, 6)}…${p.wallet.slice(-4)}`,
-      opened: new Date(p.openedMs!).toISOString(),
+      opened: p.openedMs != null ? new Date(p.openedMs).toISOString() : null,
       openedExact: p.openExact,
+      liqPx: p.liqPx ?? null,
       closed: p.closedMs != null ? new Date(p.closedMs).toISOString() : null,
       exchangeRef: 'Hyperliquid',
       exchangeIdentifier: p.wallet,
@@ -341,7 +344,9 @@ async function handleRequest(req: http.IncomingMessage, res: http.ServerResponse
       cohortLabel: HYPERDASH_COHORTS[p.cohort].label,
       traderPnl: p.traderPnl,
       profileUrl: hyperdashProfileUrl(p.wallet),
-    }));
+    });
+    const positions = getHyperdashForChartSymbol(symbol).map(toRow);
+    const untimed = getHyperdashUntimed(symbol).map(toRow);
     res.writeHead(200, {
       'Content-Type': 'application/json',
       'Access-Control-Allow-Origin': '*',

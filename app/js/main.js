@@ -509,6 +509,7 @@ async function refreshMirrorly() {
     if (!r.ok) return;
     const j = await r.json();
     mirrorlyRows = Array.isArray(j.positions) ? j.positions : [];
+    renderPositions();
     scheduleRedraw();
   } catch (_e) {
     /* ignore */
@@ -528,15 +529,164 @@ async function refreshHyperdash() {
     if (!r.ok || forSym !== sym) return;
     const j = await r.json();
     hyperdashRows = Array.isArray(j.positions) ? j.positions : [];
+    hyperdashUntimed = Array.isArray(j.untimed) ? j.untimed : [];
     hyperdashNetHistory = Array.isArray(j.netHistory) ? j.netHistory : [];
     hyperdashLiqs = Array.isArray(j.liqs) ? j.liqs : [];
     hyperdashBook = Array.isArray(j.book) ? j.book : [];
     checkNewWinnerPositions(forSym, hyperdashRows);
+    renderPositions();
     scheduleRedraw();
   } catch (_e) {
     /* ignore */
   }
 }
+
+/**
+ * The panel under the chart: every tracked position still open on this market, Mirrorly traders and
+ * both Hyperdash cohorts, whatever markers are switched on.
+ */
+const POS_KEY = 'heatrip-positions-panel-v1';
+let hyperdashUntimed = [];
+const posUi = { open: !window.matchMedia('(max-width: 767px)').matches, sort: 'size', dir: 1 };
+try {
+  const c = JSON.parse(localStorage.getItem(POS_KEY) || '{}');
+  if (typeof c.open === 'boolean') posUi.open = c.open;
+} catch (_e) {
+  /* defaults */
+}
+function posAge(iso) {
+  if (!iso) return '—';
+  const m = Math.max(0, (Date.now() - Date.parse(iso)) / 60_000);
+  if (m < 60) return `${Math.round(m)}m`;
+  if (m < 48 * 60) return `${Math.round(m / 60)}h`;
+  return `${Math.round(m / 1440)}d`;
+}
+function openPositions() {
+  const px = Number(lastP);
+  const rows = [];
+  const seen = new Set();
+  for (const r of [...mirrorlyRows, ...hyperdashRows, ...hyperdashUntimed]) {
+    if (r.closed || seen.has(r.positionId)) continue;
+    seen.add(r.positionId);
+    const size = Number(r.notionalUsd ?? r.positionSize) || 0;
+    const entry = Number(r.entryPrice) || 0;
+    const long = r.side === 'long';
+    // The trackers report PnL every few minutes; between reports it follows the live price.
+    let pnl = r.unrealizedPnl;
+    if (px > 0 && entry > 0) pnl = (px / entry - 1) * size * (long ? 1 : -1);
+    rows.push({ r, size, entry, long, pnl: pnl == null ? NaN : Number(pnl), liq: Number(r.liqPx) || NaN, t: r.opened ? Date.parse(r.opened) : NaN });
+  }
+  const key = { name: (x) => String(x.r.name).toLowerCase(), side: (x) => (x.long ? 1 : 0), size: (x) => x.size, entry: (x) => x.entry, pnl: (x) => x.pnl, liq: (x) => x.liq, age: (x) => x.t }[posUi.sort];
+  rows.sort((a, b) => {
+    const x = key(a);
+    const y = key(b);
+    // Rows without the figure go last either way.
+    if (typeof x === 'number' && Number.isNaN(x)) return 1;
+    if (typeof y === 'number' && Number.isNaN(y)) return -1;
+    return (x < y ? 1 : x > y ? -1 : 0) * posUi.dir;
+  });
+  return rows;
+}
+let posRenderAt = 0;
+function renderPositions() {
+  const $rows = $('pos-rows');
+  if (!$rows) return;
+  posRenderAt = Date.now();
+  const rows = openPositions();
+  let longs = 0;
+  let shorts = 0;
+  for (const x of rows) {
+    if (x.long) longs += x.size;
+    else shorts += x.size;
+  }
+  const small = window.matchMedia('(max-width: 767px)').matches;
+  $('pos-title').textContent = `${small ? 'Positions' : 'Open positions'} · ${symName(sym)}`;
+  const $sum = $('pos-sum');
+  $sum.replaceChildren();
+  const part = (txt, cls) => {
+    const el = document.createElement('span');
+    el.textContent = txt;
+    if (cls) el.className = cls;
+    $sum.append(el);
+  };
+  part(small ? String(rows.length) : `${rows.length} tracked`);
+  if (rows.length) {
+    part(`Long $${fN(longs)}`, 'pos-long');
+    part(`Short $${fN(shorts)}`, 'pos-short');
+  }
+  $('pos-bar').setAttribute('aria-expanded', String(posUi.open));
+  $('pos').classList.toggle('open', posUi.open);
+  $('pos-body').hidden = !posUi.open;
+  if (!posUi.open) return;
+  $('pos-table').querySelectorAll('th').forEach((th) => {
+    th.dataset.dir = th.dataset.psort === posUi.sort ? (posUi.dir > 0 ? 'down' : 'up') : '';
+  });
+  const cell = (txt, cls) => {
+    const td = document.createElement('td');
+    td.textContent = txt;
+    if (cls) td.className = cls;
+    return td;
+  };
+  $rows.replaceChildren(
+    ...rows.map((x) => {
+      const r = x.r;
+      const tr = document.createElement('tr');
+      const who = document.createElement('td');
+      who.className = 'l pos-who';
+      const dot = document.createElement('span');
+      dot.className = 'pos-dot';
+      const hd = r.source === 'hyperdash';
+      dot.style.background = hd ? (r.cohort === 'very_profitable' ? COHORT_WIN : COHORT_LOSE) : '#3b82f6';
+      const a = document.createElement(r.profileUrl ? 'a' : 'span');
+      a.textContent = r.name || '—';
+      if (r.profileUrl) {
+        a.href = r.profileUrl;
+        a.target = '_blank';
+        a.rel = 'noopener noreferrer';
+      }
+      const tag = document.createElement('span');
+      tag.className = 'pos-tag';
+      tag.textContent = hd ? (r.cohort === 'very_profitable' ? 'HD winner' : 'HD loser') : `Mirrorly · ${r.exchangeRef ?? ''}`;
+      who.append(dot, a, tag);
+      tr.append(
+        who,
+        cell(x.long ? 'Long' : 'Short', `l ${x.long ? 'pos-long' : 'pos-short'}`),
+        cell(`$${fN(x.size)}`),
+        cell(x.entry > 0 ? fP(x.entry) : '—'),
+        cell(Number.isFinite(x.pnl) ? fSignedN(x.pnl) : '—', Number.isFinite(x.pnl) ? (x.pnl >= 0 ? 'pos-long' : 'pos-short') : ''),
+        cell(Number.isFinite(x.liq) ? fP(x.liq) : '—', 'pos-wide'),
+        cell(posAge(r.opened), 'pos-wide')
+      );
+      return tr;
+    })
+  );
+  const $empty = $('pos-empty');
+  $empty.hidden = rows.length > 0;
+  if (!rows.length)
+    $empty.textContent = cohortsOn() || ind.mirrorly
+      ? 'No tracked trader has an open position of $100K or more on this market.'
+      : 'Switch on Mirrorly or a Hyperdash layer in Indicators to track positions.';
+}
+document.getElementById('pos-bar')?.addEventListener('click', () => {
+  posUi.open = !posUi.open;
+  try {
+    localStorage.setItem(POS_KEY, JSON.stringify({ open: posUi.open }));
+  } catch (_e) {
+    /* lasts until the page closes */
+  }
+  renderPositions();
+});
+document.getElementById('pos-table')?.querySelector('thead').addEventListener('click', (e) => {
+  const th = e.target.closest('[data-psort]');
+  if (!th) return;
+  posUi.dir = th.dataset.psort === posUi.sort ? -posUi.dir : 1;
+  posUi.sort = th.dataset.psort;
+  renderPositions();
+});
+// PnL follows the price: refresh the open panel every few seconds while it is on screen.
+setInterval(() => {
+  if (posUi.open && document.visibilityState === 'visible' && Date.now() - posRenderAt > 4000) renderPositions();
+}, 5000);
 
 /** Trader markers of either kind are showing, so the chart has marker hit targets. */
 const markersOn = () => ind.mirrorly || ind.hdprofit || ind.hdloss;
@@ -2766,6 +2916,9 @@ async function switchSym(s) {
   priceYZoom = 1;
   priceZoomDrag = null;
   hyperdashRows = [];
+  hyperdashUntimed = [];
+  mirrorlyRows = [];
+  renderPositions();
   hyperdashBook = [];
   hyperdashNetHistory = [];
   hyperdashLiqs = [];

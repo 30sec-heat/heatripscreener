@@ -3259,6 +3259,198 @@ html:not([data-theme='light']) #dsel .ds-dot:hover {
   }
 }
 
+/* ---------- Tracked open positions, under the chart ---------- */
+
+.chart-col {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+#pos {
+  flex: none;
+  border-top: 1px solid var(--border);
+  background: var(--panel);
+  font-size: 0.78rem;
+}
+
+#pos-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 30px;
+  padding: 0 12px;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-weight: 600;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+#pos-bar:hover {
+  background: color-mix(in srgb, var(--border) 40%, transparent);
+}
+
+.pos-caret {
+  color: var(--muted);
+  transition: transform 0.12s;
+}
+
+#pos.open .pos-caret {
+  transform: rotate(90deg);
+}
+
+#pos-sum {
+  display: flex;
+  gap: 12px;
+  color: var(--muted);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.pos-long {
+  color: var(--green);
+}
+
+.pos-short {
+  color: var(--red);
+}
+
+#pos-body {
+  max-height: min(26vh, 200px);
+  overflow-y: auto;
+  border-top: 1px solid var(--border);
+}
+
+#pos-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+
+#pos-table th,
+#pos-table td {
+  padding: 3px 12px;
+  text-align: right;
+  white-space: nowrap;
+}
+
+#pos-table .l {
+  text-align: left;
+}
+
+#pos-table th {
+  position: sticky;
+  top: 0;
+  background: var(--panel);
+  color: var(--muted);
+  font-weight: 500;
+  cursor: pointer;
+  -webkit-user-select: none;
+     -moz-user-select: none;
+          user-select: none;
+}
+
+#pos-table th:hover {
+  color: var(--text);
+}
+
+#pos-table th[data-dir='down']::after {
+  content: ' ▾';
+}
+
+#pos-table th[data-dir='up']::after {
+  content: ' ▴';
+}
+
+#pos-table tbody tr {
+  border-top: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+}
+
+#pos-table tbody tr:hover {
+  background: color-mix(in srgb, var(--border) 30%, transparent);
+}
+
+.pos-who {
+  max-width: 22rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pos-who a {
+  color: var(--text);
+  text-decoration: none;
+}
+
+.pos-who a:hover {
+  text-decoration: underline;
+}
+
+.pos-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 8px;
+  border-radius: 50%;
+}
+
+.pos-tag {
+  margin-left: 8px;
+  color: var(--muted);
+  font-size: 0.7rem;
+}
+
+#pos-empty {
+  padding: 10px 12px;
+}
+
+@media (max-width: 767px) {
+  body[data-view='markets'] .chart-col {
+    display: none;
+  }
+
+  #pos-bar {
+    min-height: 40px;
+    font-size: 0.85rem;
+  }
+
+  #pos-body {
+    max-height: 27dvh;
+  }
+
+  #pos-sum {
+    gap: 9px;
+  }
+
+  #pos-table th,
+  #pos-table td {
+    padding: 7px 8px;
+  }
+
+  .pos-wide,
+  .pos-tag {
+    display: none;
+  }
+
+  .pos-who {
+    max-width: 8.5rem;
+  }
+}
+
+/* Short screens (a phone on its side) keep the whole height for the chart. */
+
+@media (max-height: 500px) {
+  #pos {
+    display: none;
+  }
+}
+
 /* ---------- Compare box, cohort alert settings ---------- */
 
 .cmp-row {

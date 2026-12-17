@@ -584,6 +584,16 @@ export function getHyperdashForChartSymbol(chartSymbol: string): HyperdashPositi
   return out.sort((a, b) => (b.openedMs ?? 0) - (a.openedMs ?? 0));
 }
 
+/** Open positions of a market whose opening time has not been looked up yet: listed, but not on the chart. */
+export function getHyperdashUntimed(chartSymbol: string): HyperdashPosition[] {
+  if (process.env.HYPERDASH_DISABLE === '1') return [];
+  const want = chartAssetKey(chartSymbol);
+  const out: HyperdashPosition[] = [];
+  for (const p of store.values())
+    if (p.openedMs == null && p.closedMs == null && assetKey(p.coin) === want) out.push(p);
+  return out;
+}
+
 export type HyperdashBookRow = { cohort: HyperdashCohort; side: 'long' | 'short'; notional: number; openedMs: number | null; closedMs: number | null };
 
 /** Every tracked position of one market, dated or not: enough to chart each cohort's net exposure. */

@@ -111,6 +111,7 @@
 </header>
 
 <div id="main">
+  <div class="chart-col">
   <div class="chart-card">
     <div id="dtools" role="toolbar" aria-label="Drawing tools" aria-orientation="vertical"></div>
     <div id="cw">
@@ -120,6 +121,31 @@
       <button type="button" id="log-btn" aria-pressed="false" title="Logarithmic price scale">log</button>
       <div id="sbw"><div id="sbt"></div></div>
     </div>
+  </div>
+  <section id="pos" aria-label="Tracked open positions">
+    <button type="button" id="pos-bar" aria-expanded="false" aria-controls="pos-body">
+      <span class="pos-caret" aria-hidden="true">▸</span>
+      <span id="pos-title">Open positions</span>
+      <span id="pos-sum"></span>
+    </button>
+    <div id="pos-body" hidden>
+      <table id="pos-table">
+        <thead>
+          <tr>
+            <th data-psort="name" class="l">Trader</th>
+            <th data-psort="side" class="l">Side</th>
+            <th data-psort="size">Size</th>
+            <th data-psort="entry">Entry</th>
+            <th data-psort="pnl">PnL</th>
+            <th data-psort="liq" class="pos-wide">Liq. price</th>
+            <th data-psort="age" class="pos-wide">Opened</th>
+          </tr>
+        </thead>
+        <tbody id="pos-rows"></tbody>
+      </table>
+      <p id="pos-empty" class="dlg-note" hidden></p>
+    </div>
+  </section>
   </div>
   <aside class="sidebar-card" id="tp" aria-label="Markets">
     <div id="ts" class="mkt-ts">
