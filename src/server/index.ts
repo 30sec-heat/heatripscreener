@@ -7,6 +7,7 @@ import { fileURLToPath } from 'url';
 import { SERVER_PORT, SYMBOLS, TIMEFRAMES } from '../shared/config.js';
 import { fetchMarketRows, getMarket, getMarkets, setMarkets, withHlPrices, type Market } from '../shared/markets.js';
 import { startHyperliquidWs } from '../shared/hyperliquid.js';
+import { getHlUpnl, startHlUpnlTracker } from '../ingestion/hl-upnl-tracker.js';
 import { BUNDLED_TICKERS } from '../data/bundled-tickers.gen.js';
 import { setupWebSocket } from './ws-handler.js';
 import { startOIPoller, isBanned, checkBanResponse } from '../ingestion/oi-poller.js';
@@ -363,6 +364,24 @@ async function handleRequest(req: http.IncomingMessage, res: http.ServerResponse
     return;
   }
 
+  // Unrealized PnL of the tracked Hyperliquid longs and shorts in the market, per minute: { points: [[t, long, short]], coverage?, status? }.
+  if (url.pathname === '/api/hl-upnl') {
+    const symbol = url.searchParams.get('symbol') ?? 'BTCUSDT';
+    const from = Number(url.searchParams.get('from'));
+    const coin = isKnownSymbol(symbol) ? getMarket(symbol)?.hc : undefined;
+    if (!Number.isFinite(from) || from <= 0 || !isKnownSymbol(symbol)) {
+      res.writeHead(400); res.end('known symbol and from (ms) required');
+      return;
+    }
+    sendCompressed(
+      req,
+      res,
+      { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
+      JSON.stringify(coin ? getHlUpnl(coin, from) : { points: [], status: 'untracked' }),
+    );
+    return;
+  }
+
   // Per market: [winners' net USD, losers' net USD] over open positions; markets with none are left out.
   if (url.pathname === '/api/hyperdash-net') {
     const byAsset = getHyperdashNetByAsset();
@@ -410,6 +429,7 @@ server.listen(SERVER_PORT, '0.0.0.0', () => {
   void refreshTickers();
   startBinanceMiniTickerWs();
   startHyperliquidWs();
+  startHlUpnlTracker();
   startNewsTelegramPoller();
   startMirrorlyIngestion();
   startHyperdashIngestion();

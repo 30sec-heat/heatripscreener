@@ -152,6 +152,9 @@ export function getHlStats(coin: string) {
   };
 }
 
+/** Latest price and open interest, without asking for the fast price poll. */
+export const getHlCtx = (coin: string) => live.get(coin);
+
 let pricesWantedAt = 0;
 /** Called whenever someone reads the prices; the fast price poll only runs while that happens. */
 export const getHlLive = (coin: string) => {

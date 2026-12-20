@@ -3,6 +3,7 @@ import { chartTheme, setChartTheme } from './chart-theme.js';
 import { fP, fN, fSignedN, isStock, symName, symDex, symText, symPair } from './format.js';
 import { computeOIForSlice, oiAbsBoundsFromAgg } from './oi.js';
 import { cumNetLS, cumNetLSMulti } from './net-ls.js';
+import { alignUpnl, mergeUpnl, upnlNote } from './hl-upnl.js';
 import {
   computeSniper,
   computeReversionScreener,
@@ -180,6 +181,8 @@ function toggleTheme() {
 const ind = {
   netlongs: true,
   netshorts: true,
+  uplongs: false,
+  upshorts: false,
   oi: false,
   osc: false,
   sniper: false,
@@ -281,6 +284,61 @@ function getNetLS(ext1m, all, mode, ex = '') {
   }
   return netCache.vals.get(k);
 }
+
+/**
+ * Hyperliquid longs' and shorts' unrealized PnL of `upnl.sym`: [t, long, short] per minute from
+ * /api/hl-upnl. Loaded whole once per market, then only the newest minutes are fetched.
+ */
+const UPNL_REFRESH_MS = 55_000;
+const emptyUpnl = (s, loading) => ({ sym: s, from: 0, at: 0, points: [], coverage: null, status: '', progress: 0, loading });
+let upnl = emptyUpnl('', false);
+let upnlReq = 0;
+let upnlVer = 0;
+async function refreshUpnl() {
+  if ((!ind.uplongs && !ind.upshorts) || !bars1m.length) return;
+  const from = bars1m[0].t;
+  const sameMarket = upnl.sym === sym;
+  const covered = sameMarket && upnl.points.length > 0 && from >= upnl.from - 3600_000;
+  if (covered && Date.now() - upnl.at < UPNL_REFRESH_MS) return;
+  const req = ++upnlReq;
+  const reqSym = sym;
+  if (!sameMarket) upnl = emptyUpnl(reqSym, true);
+  upnl.at = Date.now();
+  // The last point held is the live one, so ask again from the one before it.
+  const since = covered ? (upnl.points[upnl.points.length - 2]?.[0] ?? from) : from;
+  let next = null;
+  try {
+    const r = await fetch(`/api/hl-upnl?${new URLSearchParams({ symbol: reqSym, from: String(since) })}`);
+    if (r.status === 401) location.reload();
+    if (!r.ok) throw new Error(String(r.status));
+    next = await r.json();
+  } catch (e) {
+    console.warn('hl upnl', e);
+  }
+  if (req !== upnlReq) return;
+  if (!next) upnl = { ...upnl, loading: false, status: upnl.points.length ? '' : 'unreachable' };
+  else
+    upnl = {
+      sym: reqSym,
+      from: covered ? upnl.from : from,
+      at: Date.now(),
+      points: covered ? mergeUpnl(upnl.points, next.points ?? []) : (next.points ?? []),
+      coverage: next.coverage ?? upnl.coverage,
+      status: next.status ?? '',
+      progress: next.progress ?? 0,
+      loading: false,
+    };
+  upnlVer++;
+  scheduleRedraw();
+}
+
+/** The points read at each display bar's close; NaN before the first point. */
+let upnlCache = { k: '', vals: null };
+function getUpnlVals(all) {
+  const k = `${upnlVer}:${tf}:${all.length}:${all[0]?.t}:${all[all.length - 1]?.t}`;
+  if (upnlCache.k !== k) upnlCache = { k, vals: alignUpnl(upnl.sym === sym ? upnl.points : [], all, tf * 1000) };
+  return upnlCache.vals;
+}
 let sniperCache = { k: '', sig: [], extSt: 0 };
 let revCache = { k: '', sig: [] };
 let vrngCache = { k: '', sig: [], extSt: 0 };
@@ -328,6 +386,7 @@ document.querySelectorAll('input[data-ind]').forEach((inp) => {
       mirrorlyTipPinnedKey = '';
       hideMirrorlyTip();
     }
+    if ((kk === 'uplongs' || kk === 'upshorts') && ind[kk]) void refreshUpnl();
     if (kk === 'obwalls' && !ind.obwalls) {
       tapeWallsLoadedKey = '';
       tapeWallsSegments.length = 0;
@@ -1808,6 +1867,8 @@ function draw() {
   const subs = [];
   if (ind.netlongs) subs.push('netlongs');
   if (ind.netshorts) subs.push('netshorts');
+  if (ind.uplongs) subs.push('uplongs');
+  if (ind.upshorts) subs.push('upshorts');
   if (ind.oi) subs.push('oi');
   if (ind.osc) subs.push('osc');
   if (ind.hdnet && hyperdashBook.length) subs.push('hdnet');
@@ -2532,6 +2593,50 @@ function draw() {
       ctx.restore();
     }
 
+    if (s === 'uplongs' || s === 'upshorts') {
+      const isLong = s === 'uplongs';
+      const col = isLong ? GLOW : EMBER;
+      // The share of the market's open interest the tracked wallets hold on this side.
+      const cov = upnl.sym === sym && upnl.coverage ? upnl.coverage[isLong ? 'long' : 'short'] : null;
+      const label = (isLong ? 'LONGS uPNL · HL' : 'SHORTS uPNL · HL') + (cov != null ? ` · ${Math.round(cov * 100)}% OF OI` : '');
+      const full = getUpnlVals(all)[isLong ? 'long' : 'short'];
+      ctx.fillStyle = col;
+      ctx.font = "600 9px -apple-system,BlinkMacSystemFont,'Segoe UI','Trebuchet MS',Roboto,Ubuntu,sans-serif";
+      ctx.textAlign = 'left';
+      ctx.fillText(label, pL + 3, py + 7);
+      const labelW = ctx.measureText(label).width;
+      if (xhI >= 0 && Number.isFinite(full[st + xhI])) {
+        ctx.fillStyle = chartTheme.crosshairLabelText;
+        ctx.fillText(fSignedN(full[st + xhI]), pL + 9 + labelW, py + 7);
+      }
+      const vals = full.slice(st, end);
+      // Bars older than the first recorded value have none: the line starts where the data does.
+      const first = vals.findIndex(Number.isFinite);
+      if (first >= 0) {
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(pL, dT, indClipW, pH);
+        ctx.clip();
+        drawLine(
+          ctx,
+          vals.slice(first),
+          dT,
+          pH,
+          pL,
+          xRight,
+          (i) => toX(i + first),
+          col,
+          isLong ? chartTheme.longFill : chartTheme.shortFill,
+          0.8
+        );
+        ctx.restore();
+      } else {
+        ctx.fillStyle = chartTheme.gridText;
+        ctx.font = "10px -apple-system,BlinkMacSystemFont,'Segoe UI','Trebuchet MS',Roboto,Ubuntu,sans-serif";
+        ctx.fillText(upnl.sym !== sym ? 'Loading…' : upnlNote(upnl), pL + 9 + labelW, py + 7);
+      }
+    }
+
     if (s === 'oi') {
       const disp = getOIDisp(ext1m, all);
       // The feed is in coins: value each bar at its close. The panel shows the change since the left edge.
@@ -2869,6 +2974,7 @@ async function reloadChartData(quiet = false) {
     if (lastP != null) patchSidebarLivePrice(sym, lastP);
     updSB();
     scheduleRedraw();
+    void refreshUpnl();
   } catch (e) {
     console.warn('chart refresh', e);
     if (!quiet) toast('Could not load chart data');
@@ -2901,6 +3007,7 @@ async function loadChart() {
   if (bars1m.length > 0 && lastP != null) patchSidebarLivePrice(sym, lastP);
   updSB();
   scheduleRedraw();
+  void refreshUpnl();
 }
 
 async function switchSym(s) {
@@ -4001,6 +4108,8 @@ const TF_NAMES = { 60: '1m', 300: '5m', 900: '15m', 3600: '1h', 14400: '4h', 864
 const IND_NAMES = {
   netlongs: 'Net longs',
   netshorts: 'Net shorts',
+  uplongs: 'Longs uPnL',
+  upshorts: 'Shorts uPnL',
   oi: 'Open interest',
   osc: 'PCT osc',
   sniper: 'Sniper',

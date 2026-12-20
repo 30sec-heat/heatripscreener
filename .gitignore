@@ -3,6 +3,7 @@ node_modules/
 app/dist/
 data/mirrorly.json
 data/hyperdash.json
+data/hl-upnl.jsonl*
 .env
 .env.*
 !.env.example
